@@ -789,7 +789,7 @@ struct RawWebSocket {
 
   func close() async {
     try? await send(opcode: 0x8, Data([0x03, 0xE8]))
-    try? socket.close()
+    try? await socket.close()
   }
 }
 

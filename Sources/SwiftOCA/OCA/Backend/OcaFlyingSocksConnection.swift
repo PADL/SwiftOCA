@@ -336,7 +336,7 @@ public class OcaFlyingSocksConnection: OcaConnection, OcaMutableSocketAddressCon
     _asyncSocket = nil
     _socketPool = nil
     await socketPool?.drain()
-    try? asyncSocket?.close()
+    try? await asyncSocket?.close()
   }
 
   override public func connectDevice() async throws {
