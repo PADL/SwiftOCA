@@ -48,6 +48,9 @@ open class OcaIORingDeviceEndpoint: OcaBonjourRegistrableDeviceEndpoint,
   CustomStringConvertible
 {
   public nonisolated let address: any SocketAddress
+  /// The network interface the socket is bound to (`SO_BINDTODEVICE`), so that it serves
+  /// only what arrives on that interface, on whichever addresses it has; nil for any.
+  public nonisolated let interfaceName: String?
   package nonisolated let timeout: Duration
   package nonisolated let device: OcaDevice
   package nonisolated let logger: Logger
@@ -64,8 +67,11 @@ open class OcaIORingDeviceEndpoint: OcaBonjourRegistrableDeviceEndpoint,
     []
   }
 
+  /// `interfaceName` binds an IPv4 or IPv6 endpoint's socket to that network interface;
+  /// running the endpoint fails if there is no such interface.
   public init(
     address: any SocketAddress,
+    interfaceName: String? = nil,
     timeout: Duration = OcaDevice.DefaultTimeout,
     device: OcaDevice = OcaDevice.shared,
     controlProtocol: OcaControlProtocol = .ocp1,
@@ -73,6 +79,7 @@ open class OcaIORingDeviceEndpoint: OcaBonjourRegistrableDeviceEndpoint,
     ring: IORing = .shared
   ) async throws {
     self.address = address
+    self.interfaceName = interfaceName
     self.timeout = timeout
     self.device = device
     self.controlProtocol = controlProtocol
@@ -82,11 +89,32 @@ open class OcaIORingDeviceEndpoint: OcaBonjourRegistrableDeviceEndpoint,
   }
 
   open nonisolated var description: String {
-    "\(type(of: self))(address: \((try? address.presentationAddress) ?? "<unknown>"), timeout: \(timeout))"
+    "\(type(of: self))(address: \(listeningDescription), timeout: \(timeout))"
+  }
+
+  /// The address, and the interface the socket is bound to if any, as logged.
+  package nonisolated var listeningDescription: String {
+    let address = address._presentationAddress
+    guard let interfaceName else { return address }
+    return "\(address) on \(interfaceName)"
+  }
+
+  /// Binds `socket` to `interfaceName`, if there is one, for an IPv4 or IPv6 endpoint. Throws
+  /// `EINVAL` for an empty name or one of `IFNAMSIZ` bytes or more, which the kernel would
+  /// unbind or cut short.
+  package nonisolated func bindToInterface(_ socket: Socket) throws {
+    guard let interfaceName,
+          address.family == sa_family_t(AF_INET) || address.family == sa_family_t(AF_INET6)
+    else { return }
+    guard !interfaceName.isEmpty, interfaceName.utf8.count < Int(IFNAMSIZ) else {
+      throw Errno.invalidArgument
+    }
+    try socket.bindTo(device: interfaceName)
   }
 
   public convenience init(
     address: Data,
+    interfaceName: String? = nil,
     timeout: Duration = OcaDevice.DefaultTimeout,
     device: OcaDevice = OcaDevice.shared,
     controlProtocol: OcaControlProtocol = .ocp1,
@@ -95,6 +123,7 @@ open class OcaIORingDeviceEndpoint: OcaBonjourRegistrableDeviceEndpoint,
     let storage = try sockaddr_storage(bytes: Array(address))
     try await self.init(
       address: storage,
+      interfaceName: interfaceName,
       timeout: timeout,
       device: device,
       controlProtocol: controlProtocol,
@@ -181,7 +210,7 @@ public final class OcaIORingStreamDeviceEndpoint: OcaIORingDeviceEndpoint,
 
   override public func run() async throws {
     logger
-      .info("starting \(type(of: self)) (\(controlProtocol)) on \(address._presentationAddress)")
+      .info("starting \(type(of: self)) (\(controlProtocol)) on \(listeningDescription)")
     try await super.run()
     let socket = try makeSocketAndListen()
     self.socket = socket
@@ -240,6 +269,7 @@ public final class OcaIORingStreamDeviceEndpoint: OcaIORingDeviceEndpoint,
       default:
         break
       }
+      try bindToInterface(socket)
       try socket.bind(to: address)
       try socket.listen()
     } catch {
@@ -287,6 +317,7 @@ public class OcaIORingDatagramDeviceEndpoint: OcaIORingDeviceEndpoint,
 
   public init(
     address: any SocketAddress,
+    interfaceName: String? = nil,
     timeout: Duration = OcaDevice.DefaultTimeout,
     device: OcaDevice = OcaDevice.shared,
     controlProtocol: OcaControlProtocol = .ocp1,
@@ -297,6 +328,7 @@ public class OcaIORingDatagramDeviceEndpoint: OcaIORingDeviceEndpoint,
     _bufferCount = bufferCount
     try await super.init(
       address: address,
+      interfaceName: interfaceName,
       timeout: timeout,
       device: device,
       controlProtocol: controlProtocol,
@@ -307,6 +339,7 @@ public class OcaIORingDatagramDeviceEndpoint: OcaIORingDeviceEndpoint,
 
   public convenience init(
     address: Data,
+    interfaceName: String? = nil,
     timeout: Duration = OcaDevice.DefaultTimeout,
     device: OcaDevice = OcaDevice.shared,
     controlProtocol: OcaControlProtocol = .ocp1,
@@ -316,6 +349,7 @@ public class OcaIORingDatagramDeviceEndpoint: OcaIORingDeviceEndpoint,
     let storage = try sockaddr_storage(bytes: Array(address))
     try await self.init(
       address: storage,
+      interfaceName: interfaceName,
       timeout: timeout,
       device: device,
       controlProtocol: controlProtocol,
@@ -368,7 +402,7 @@ public class OcaIORingDatagramDeviceEndpoint: OcaIORingDeviceEndpoint,
 
   override public func run() async throws {
     logger
-      .info("starting \(type(of: self)) (\(controlProtocol)) on \(address._presentationAddress)")
+      .info("starting \(type(of: self)) (\(controlProtocol)) on \(listeningDescription)")
     try await super.run()
 
     let socket = try makeSocket()
@@ -430,6 +464,7 @@ public class OcaIORingDatagramDeviceEndpoint: OcaIORingDeviceEndpoint,
     if address.family == sa_family_t(AF_INET6) {
       try socket.setIPv6Only()
     }
+    try bindToInterface(socket)
     try socket.bind(to: address)
 
     return socket

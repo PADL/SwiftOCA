@@ -109,5 +109,47 @@ final class BonjourAdvertisingInterfaceTests: XCTestCase {
     // an IPv4-mapped address is found as its IPv4 address
     XCTAssertEqual(interfaceIndex(holding: storage("::ffff:127.0.0.1")), index)
   }
+
+  func testAnEndpointBoundToAnInterfaceIsAdvertisedThere() {
+    for address in ["0.0.0.0", "::", "10.10.32.8"] {
+      XCTAssertEqual(
+        bonjourAdvertisingScope(
+          for: storage(address),
+          interfaceName: "eno2",
+          lookup: { _ in 7 },
+          interfaceIndex: { $0 == "eno2" ? 4 : nil }
+        ),
+        .interface(4),
+        address
+      )
+    }
+    // one bound to an interface there is not, or to a loopback one, is not advertised
+    XCTAssertEqual(
+      bonjourAdvertisingScope(
+        for: storage("0.0.0.0"),
+        interfaceName: "eno9",
+        interfaceIndex: { _ in nil }
+      ),
+      .noAddress
+    )
+    // nor is a loopback address, whatever the interface
+    XCTAssertEqual(
+      bonjourAdvertisingScope(
+        for: storage("127.0.0.1"),
+        interfaceName: "eno2",
+        interfaceIndex: { _ in 4 }
+      ),
+      .noAddress
+    )
+  }
+
+  func testALoopbackInterfaceIsNotAnInterfaceToAdvertiseOn() {
+    #if os(Linux)
+    XCTAssertNil(interfaceIndex(named: "lo"))
+    #elseif canImport(Darwin)
+    XCTAssertNil(interfaceIndex(named: "lo0"))
+    #endif
+    XCTAssertNil(interfaceIndex(named: "nosuchif0"))
+  }
 }
 #endif

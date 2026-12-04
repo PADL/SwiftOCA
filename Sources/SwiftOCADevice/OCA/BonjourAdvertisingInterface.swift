@@ -80,14 +80,21 @@ package enum OcaBonjourAdvertisingScope: Equatable {
   }
 }
 
-/// Where to announce the services of an endpoint bound to `address`. A link-local IPv6
-/// address with a scope is announced on that scope's interface; `lookup` finds the
-/// interface holding any other specific address.
+/// Where to announce the services of an endpoint bound to `address`. One whose socket is bound
+/// to an interface is announced on that interface, found by `interfaceIndex(named:)`. A
+/// link-local IPv6 address with a scope is announced on that scope's interface; `lookup`
+/// finds the interface holding any other specific address.
 package func bonjourAdvertisingScope(
   for address: any SocketAddress,
-  lookup: (any SocketAddress) -> UInt32? = interfaceIndex(holding:)
+  interfaceName: String? = nil,
+  lookup: (any SocketAddress) -> UInt32? = interfaceIndex(holding:),
+  interfaceIndex named: (String) -> UInt32? = interfaceIndex(named:)
 ) -> OcaBonjourAdvertisingScope {
-  switch OcaBonjourListenAddressClass(address) {
+  let addressClass = OcaBonjourListenAddressClass(address)
+  if let interfaceName, addressClass != .unreachable {
+    return named(interfaceName).map { .interface($0) } ?? .noAddress
+  }
+  switch addressClass {
   case .wildcard:
     return .anyInterface
   case .unreachable:
@@ -100,6 +107,25 @@ package func bonjourAdvertisingScope(
     return lookup(address).map { .interface($0) } ?? .noAddress
     #endif
   }
+}
+
+/// The index of the interface named `name`, from `getifaddrs()` and `if_nametoindex()`; nil
+/// if there is none, or if it is a loopback interface, which nothing remote can reach.
+package func interfaceIndex(named name: String) -> UInt32? {
+  #if canImport(WinSDK)
+  return nil
+  #else
+  var ifaddrs: UnsafeMutablePointer<ifaddrs>?
+  guard getifaddrs(&ifaddrs) == 0 else { return nil }
+  defer { freeifaddrs(ifaddrs) }
+
+  for ifa in sequence(first: ifaddrs, next: { $0?.pointee.ifa_next }) {
+    guard let ifa, String(cString: ifa.pointee.ifa_name) == name else { continue }
+    if ifa.pointee.ifa_flags & UInt32(IFF_LOOPBACK) != 0 { return nil }
+  }
+  let index = if_nametoindex(name)
+  return index == 0 ? nil : index
+  #endif
 }
 
 /// The index of the interface holding `address`, an IPv4 or IPv6 address, from

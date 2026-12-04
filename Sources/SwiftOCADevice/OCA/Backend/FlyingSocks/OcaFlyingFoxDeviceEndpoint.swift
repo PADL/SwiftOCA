@@ -96,6 +96,9 @@ public final class OcaFlyingFoxDeviceEndpoint: OcaDeviceEndpointPrivate,
 
   private(set) var httpServer: HTTPServer!
   nonisolated let storage: sockaddr_storage
+  /// The network interface the listening socket is bound to (`SO_BINDTODEVICE`), so that it
+  /// serves only what arrives on that interface, on whichever addresses it has; nil for any.
+  public nonisolated let interfaceName: String?
   private var _controllers = [OcaFlyingFoxController]()
   #if canImport(dnssd)
   private var _endpointRegistrarTask: Task<(), Error>?
@@ -150,8 +153,11 @@ public final class OcaFlyingFoxDeviceEndpoint: OcaDeviceEndpointPrivate,
   /// Serves each of `controlProtocols` at its path in `paths`, or at `/`. Protocols
   /// sharing a path are told apart by the subprotocol the client offers: `AES70-OCP.1`
   /// for OCP.1, `AES70-OCP.2` for OCP.2. A client offering neither gets OCP.1.
+  /// `interfaceName` binds an IPv4 or IPv6 listener to that network interface, on Linux
+  /// only; running the endpoint fails if there is no such interface.
   public convenience init(
     address: Data,
+    interfaceName: String? = nil,
     timeout: Duration = OcaDevice.DefaultTimeout,
     device: OcaDevice = OcaDevice.shared,
     controlProtocols: Set<OcaControlProtocol> = [.ocp1],
@@ -166,6 +172,7 @@ public final class OcaFlyingFoxDeviceEndpoint: OcaDeviceEndpointPrivate,
     }
     try await self.init(
       address: storage,
+      interfaceName: interfaceName,
       timeout: timeout,
       device: device,
       controlProtocols: controlProtocols,
@@ -176,6 +183,7 @@ public final class OcaFlyingFoxDeviceEndpoint: OcaDeviceEndpointPrivate,
 
   private init(
     address: sockaddr_storage,
+    interfaceName: String?,
     timeout: Duration = OcaDevice.DefaultTimeout,
     device: OcaDevice = OcaDevice.shared,
     controlProtocols: Set<OcaControlProtocol> = [.ocp1],
@@ -185,6 +193,7 @@ public final class OcaFlyingFoxDeviceEndpoint: OcaDeviceEndpointPrivate,
     guard !controlProtocols.isEmpty else { throw Ocp1Error.unsupportedControlProtocol }
     self.device = device
     storage = address
+    self.interfaceName = interfaceName
     self.timeout = timeout
     self.paths = Dictionary(uniqueKeysWithValues: controlProtocols.map { controlProtocol in
       let path = paths[controlProtocol] ?? "/"
@@ -216,6 +225,9 @@ public final class OcaFlyingFoxDeviceEndpoint: OcaDeviceEndpointPrivate,
       if family == sa_family_t(AF_INET6) {
         let ipv6Only = BoolSocketOption(level: CInt(IPPROTO_IPV6), name: IPV6_V6ONLY)
         try socket.setValue(true, for: ipv6Only)
+      }
+      if let interfaceName, family != sa_family_t(AF_LOCAL) {
+        try socket.bind(toInterface: interfaceName)
       }
     }
     httpServer = HTTPServer(config: configuration)
@@ -289,7 +301,9 @@ public final class OcaFlyingFoxDeviceEndpoint: OcaDeviceEndpointPrivate,
   }
 
   public nonisolated var description: String {
-    "\(type(of: self))(address: \(storage._presentationAddress), timeout: \(timeout))"
+    let address = interfaceName.map { "\(storage._presentationAddress) on \($0)" } ??
+      storage._presentationAddress
+    return "\(type(of: self))(address: \(address), timeout: \(timeout))"
   }
 
   public func run() async throws {

@@ -55,6 +55,9 @@ public final class OcaFlyingSocksStreamDeviceEndpoint: OcaDeviceEndpointPrivate,
   let pool: any AsyncSocketPool = SocketPool.make()
 
   private let socketAddress: FlyingSocks.AnySocketAddress
+  /// The network interface the socket is bound to (`SO_BINDTODEVICE`), so that it serves
+  /// only what arrives on that interface, on whichever addresses it has; nil for any.
+  public nonisolated let interfaceName: String?
   package let timeout: Duration
   package let device: OcaDevice
   package let logger: Logger
@@ -71,8 +74,11 @@ public final class OcaFlyingSocksStreamDeviceEndpoint: OcaDeviceEndpointPrivate,
     socketAddress.family
   }
 
+  /// `interfaceName` binds an IPv4 or IPv6 endpoint's socket to that network interface, on
+  /// Linux only; running the endpoint fails if there is no such interface.
   public convenience init(
     address addressData: Data,
+    interfaceName: String? = nil,
     timeout: Duration = OcaDevice.DefaultTimeout,
     device: OcaDevice = OcaDevice.shared,
     controlProtocol: OcaControlProtocol = .ocp1,
@@ -81,6 +87,7 @@ public final class OcaFlyingSocksStreamDeviceEndpoint: OcaDeviceEndpointPrivate,
     let address = try FlyingSocks.AnySocketAddress(data: addressData)
     try await self.init(
       address: address,
+      interfaceName: interfaceName,
       timeout: timeout,
       device: device,
       controlProtocol: controlProtocol,
@@ -98,6 +105,7 @@ public final class OcaFlyingSocksStreamDeviceEndpoint: OcaDeviceEndpointPrivate,
     let address = FlyingSocks.AnySocketAddress(sockaddr_un.unix(path: path).makeStorage())
     try await self.init(
       address: address,
+      interfaceName: nil,
       timeout: timeout,
       device: device,
       controlProtocol: controlProtocol,
@@ -107,12 +115,14 @@ public final class OcaFlyingSocksStreamDeviceEndpoint: OcaDeviceEndpointPrivate,
 
   private init(
     address: FlyingSocks.AnySocketAddress,
+    interfaceName: String?,
     timeout: Duration = OcaDevice.DefaultTimeout,
     device: OcaDevice = OcaDevice.shared,
     controlProtocol: OcaControlProtocol = .ocp1,
     logger: Logger = Logger(label: "com.padl.SwiftOCADevice.OcaFlyingSocksStreamDeviceEndpoint")
   ) async throws {
     socketAddress = address
+    self.interfaceName = interfaceName
     self.timeout = timeout
     self.device = device
     self.controlProtocol = controlProtocol
@@ -181,6 +191,9 @@ public final class OcaFlyingSocksStreamDeviceEndpoint: OcaDeviceEndpointPrivate,
     try socket.setValue(true, for: .noSIGPIPE)
     #endif
     if socketAddress.family == sa_family_t(AF_INET6) { try socket.setIPv6Only() }
+    if let interfaceName, family != sa_family_t(AF_UNIX) {
+      try socket.bind(toInterface: interfaceName)
+    }
     try socket.bind(to: socketAddress)
     try socket.listen()
     return socket

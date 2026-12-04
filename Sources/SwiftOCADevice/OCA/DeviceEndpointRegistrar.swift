@@ -43,10 +43,17 @@ public protocol OcaBonjourRegistrableDeviceEndpoint: OcaDeviceEndpoint {
     serviceType: OcaNetworkAdvertisingServiceType,
     txtRecordAdditions: [(String, String)]
   )] { get }
+  /// The network interface the endpoint's socket is bound to, whose services are announced
+  /// on that interface alone; nil, the default, for none.
+  var interfaceName: String? { get }
 }
 
 public extension OcaBonjourRegistrableDeviceEndpoint {
   var txtRecordAdditions: [(String, String)] { [] }
+
+  var interfaceName: String? {
+    nil
+  }
 
   var advertisedServices: [(
     serviceType: OcaNetworkAdvertisingServiceType,
@@ -79,6 +86,7 @@ extension OcaBonjourRegistrableDeviceEndpoint {
     let services = advertisedServices
     let port = port
     let listenAddress = address
+    let interfaceName = interfaceName
     return Task {
       // one registration per service, all cancelled with the task
       try await withThrowingTaskGroup(of: Void.self) { group in
@@ -87,6 +95,7 @@ extension OcaBonjourRegistrableDeviceEndpoint {
             try await runBonjourEndpointRegistrar(
               serviceType: service.serviceType,
               address: listenAddress,
+              interfaceName: interfaceName,
               port: port,
               txtRecordAdditions: service.txtRecordAdditions,
               for: device
@@ -103,6 +112,7 @@ extension OcaBonjourRegistrableDeviceEndpoint {
 package func runBonjourEndpointRegistrar(
   serviceType: OcaNetworkAdvertisingServiceType,
   address: (any SocketAddress)? = nil,
+  interfaceName: String? = nil,
   port: UInt16,
   txtRecordAdditions: [(String, String)] = [],
   for device: OcaDevice
@@ -118,8 +128,10 @@ package func runBonjourEndpointRegistrar(
       try Task.checkCancellation()
       await dnsServiceRegistration?.deregister()
       dnsServiceRegistration = nil
-      // the interface holding the address, looked up again at each registration
-      let scope = address.map { bonjourAdvertisingScope(for: $0) } ?? .anyInterface
+      // the interface holding the address, or the one the socket is bound to, looked up
+      // again at each registration
+      let scope = address.map { bonjourAdvertisingScope(for: $0, interfaceName: interfaceName) } ??
+        .anyInterface
       guard let interfaceIndex = scope.interfaceIndex else {
         logger.debug("not advertising \(address?._presentationAddress ?? "*"): not reachable")
         continue
