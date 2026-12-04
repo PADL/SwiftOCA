@@ -206,11 +206,19 @@ public final class OcaFlyingFoxDeviceEndpoint: OcaDeviceEndpointPrivate,
       throw Ocp1Error.unknownServiceType
     }
 
-    httpServer = HTTPServer(
+    var configuration = HTTPServer.Configuration(
       address: address,
       timeout: timeout.timeInterval,
       logger: OcaFlyingFoxLogger(logger: logger)
     )
+    configuration.configureListeningSocket = { [family = storage.ss_family] socket in
+      // IPv6 only, as the other endpoints are, so that an IPv4 endpoint can share the port
+      if family == sa_family_t(AF_INET6) {
+        let ipv6Only = BoolSocketOption(level: CInt(IPPROTO_IPV6), name: IPV6_V6ONLY)
+        try socket.setValue(true, for: ipv6Only)
+      }
+    }
+    httpServer = HTTPServer(config: configuration)
 
     // one route per path; the protocols sharing it are told apart by the subprotocol.
     // Routes match upgrades only, so any other request to the path falls through to a
