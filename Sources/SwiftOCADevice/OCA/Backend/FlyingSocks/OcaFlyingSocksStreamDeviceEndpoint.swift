@@ -55,8 +55,9 @@ public final class OcaFlyingSocksStreamDeviceEndpoint: OcaDeviceEndpointPrivate,
   let pool: any AsyncSocketPool = SocketPool.make()
 
   private let socketAddress: FlyingSocks.AnySocketAddress
-  /// The network interface the socket is bound to (`SO_BINDTODEVICE`), so that it serves
-  /// only what arrives on that interface, on whichever addresses it has; nil for any.
+  /// The network interface the socket is bound to (`SO_BINDTODEVICE`, `IP_BOUND_IF`), so
+  /// that it serves only what arrives on that interface, on whichever addresses it has; nil
+  /// for any.
   public nonisolated let interfaceName: String?
   package let timeout: Duration
   package let device: OcaDevice
@@ -75,7 +76,7 @@ public final class OcaFlyingSocksStreamDeviceEndpoint: OcaDeviceEndpointPrivate,
   }
 
   /// `interfaceName` binds an IPv4 or IPv6 endpoint's socket to that network interface, on
-  /// Linux only; running the endpoint fails if there is no such interface.
+  /// Linux and Darwin; running the endpoint fails if there is no such interface.
   public convenience init(
     address addressData: Data,
     interfaceName: String? = nil,
@@ -192,7 +193,7 @@ public final class OcaFlyingSocksStreamDeviceEndpoint: OcaDeviceEndpointPrivate,
     #endif
     if socketAddress.family == sa_family_t(AF_INET6) { try socket.setIPv6Only() }
     if let interfaceName, family != sa_family_t(AF_UNIX) {
-      try socket.bind(toInterface: interfaceName)
+      try socket.bind(toInterface: interfaceName, family: socketAddress.family)
     }
     try socket.bind(to: socketAddress)
     try socket.listen()

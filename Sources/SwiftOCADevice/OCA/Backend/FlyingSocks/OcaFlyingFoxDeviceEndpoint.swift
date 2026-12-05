@@ -96,8 +96,9 @@ public final class OcaFlyingFoxDeviceEndpoint: OcaDeviceEndpointPrivate,
 
   private(set) var httpServer: HTTPServer!
   nonisolated let storage: sockaddr_storage
-  /// The network interface the listening socket is bound to (`SO_BINDTODEVICE`), so that it
-  /// serves only what arrives on that interface, on whichever addresses it has; nil for any.
+  /// The network interface the listening socket is bound to (`SO_BINDTODEVICE`,
+  /// `IP_BOUND_IF`), so that it serves only what arrives on that interface, on whichever
+  /// addresses it has; nil for any.
   public nonisolated let interfaceName: String?
   private var _controllers = [OcaFlyingFoxController]()
   #if canImport(dnssd)
@@ -154,7 +155,7 @@ public final class OcaFlyingFoxDeviceEndpoint: OcaDeviceEndpointPrivate,
   /// sharing a path are told apart by the subprotocol the client offers: `AES70-OCP.1`
   /// for OCP.1, `AES70-OCP.2` for OCP.2. A client offering neither gets OCP.1.
   /// `interfaceName` binds an IPv4 or IPv6 listener to that network interface, on Linux
-  /// only; running the endpoint fails if there is no such interface.
+  /// and Darwin; running the endpoint fails if there is no such interface.
   public convenience init(
     address: Data,
     interfaceName: String? = nil,
@@ -227,7 +228,7 @@ public final class OcaFlyingFoxDeviceEndpoint: OcaDeviceEndpointPrivate,
         try socket.setValue(true, for: ipv6Only)
       }
       if let interfaceName, family != sa_family_t(AF_LOCAL) {
-        try socket.bind(toInterface: interfaceName)
+        try socket.bind(toInterface: interfaceName, family: family)
       }
     }
     httpServer = HTTPServer(config: configuration)
