@@ -24,6 +24,7 @@ import Android
 import WinSDK
 #endif
 import SocketAddress
+import SwiftOCA
 
 /// What an endpoint's bound address says about where its DNS-SD services may be announced.
 package enum OcaBonjourListenAddressClass: Equatable {
@@ -158,21 +159,17 @@ private func hostAddressBytes(of address: any SocketAddress) -> [UInt8]? {
 }
 
 private func hostAddressBytes(of sa: UnsafePointer<sockaddr>) -> [UInt8]? {
-  let raw = UnsafeRawPointer(sa)
-  switch Int32(sa.pointee.sa_family) {
-  case AF_INET:
-    return withUnsafeBytes(of: raw.load(as: sockaddr_in.self).sin_addr) { Array($0) }
-  case AF_INET6:
-    var host = withUnsafeBytes(of: raw.load(as: sockaddr_in6.self).sin6_addr) { Array($0) }
+  switch try? InetSocketAddress(sa) {
+  case let .inet(sin)?:
+    return withUnsafeBytes(of: sin.sin_addr) { Array($0) }
+  case let .inet6(sin6)?:
+    // a link-local address loses the scope Darwin's getifaddrs embeds in it (KAME)
+    let host = withUnsafeBytes(of: sin6.withoutEmbeddedScope.sin6_addr) { Array($0) }
     if host[0..<10].allSatisfy({ $0 == 0 }), host[10] == 0xFF, host[11] == 0xFF {
       return Array(host[12..<16]) // IPv4-mapped (RFC 4291 section 2.5.5.2)
     }
-    if host[0] == 0xFE, host[1] & 0xC0 == 0x80 {
-      host[2] = 0 // link-local: Darwin's getifaddrs embeds the scope here (KAME)
-      host[3] = 0
-    }
     return host
-  default:
+  case nil:
     return nil
   }
 }
@@ -180,8 +177,8 @@ private func hostAddressBytes(of sa: UnsafePointer<sockaddr>) -> [UInt8]? {
 /// The scope (interface index) of a scoped IPv6 address, or nil.
 private func ipv6ScopeID(of address: any SocketAddress) -> UInt32? {
   address.withSockAddr { sa, _ in
-    guard Int32(sa.pointee.sa_family) == AF_INET6 else { return nil }
-    let scope = UnsafeRawPointer(sa).load(as: sockaddr_in6.self).sin6_scope_id
-    return scope == 0 ? nil : scope
+    guard case let .inet6(sin6)? = try? InetSocketAddress(sa), sin6.sin6_scope_id != 0
+    else { return nil }
+    return sin6.sin6_scope_id
   }
 }
