@@ -252,22 +252,25 @@ public struct Ocp1NetworkAddress: Codable, Sendable, Equatable {
     self = try Ocp1Decoder().decode(Ocp1NetworkAddress.self, from: [UInt8](networkAddress))
   }
 
+  /// `networkAddress` must point to a whole `sockaddr_in` or `sockaddr_in6`, as its family
+  /// says. The family's own type is loaded from it, never a `sockaddr`, which is smaller than
+  /// a `sockaddr_in6`.
   public init(_ networkAddress: UnsafePointer<sockaddr>) throws {
-    var address: OcaString!
-    var port: OcaUint16 = 0
+    let raw = UnsafeRawPointer(networkAddress)
 
-    switch networkAddress.pointee.sa_family {
-    case sa_family_t(AF_INET):
-      fallthrough
-    case sa_family_t(AF_INET6):
-      address = try networkAddress.pointee.presentationAddressNoPort
-      port = (try? OcaUint16(bigEndian: networkAddress.pointee.port)) ?? 0
+    switch Int32(networkAddress.pointee.sa_family) {
+    case AF_INET:
+      try self.init(socketAddress: raw.loadUnaligned(as: sockaddr_in.self))
+    case AF_INET6:
+      try self.init(socketAddress: raw.loadUnaligned(as: sockaddr_in6.self))
     default:
       throw Ocp1Error.unknownServiceType
     }
+  }
 
-    self.address = address
-    self.port = port
+  private init(socketAddress: some SocketAddress) throws {
+    address = try socketAddress.presentationAddressNoPort
+    port = (try? socketAddress.port) ?? 0 // already in host order
   }
 
   public var networkAddress: OcaNetworkAddress {
