@@ -252,25 +252,31 @@ public struct Ocp1NetworkAddress: Codable, Sendable, Equatable {
     self = try Ocp1Decoder().decode(Ocp1NetworkAddress.self, from: [UInt8](networkAddress))
   }
 
-  /// `networkAddress` must point to a whole `sockaddr_in` or `sockaddr_in6`, as its family
-  /// says. The family's own type is loaded from it, never a `sockaddr`, which is smaller than
-  /// a `sockaddr_in6`.
-  public init(_ networkAddress: UnsafePointer<sockaddr>) throws {
-    let raw = UnsafeRawPointer(networkAddress)
-
-    switch Int32(networkAddress.pointee.sa_family) {
-    case AF_INET:
-      try self.init(socketAddress: raw.loadUnaligned(as: sockaddr_in.self))
-    case AF_INET6:
-      try self.init(socketAddress: raw.loadUnaligned(as: sockaddr_in6.self))
-    default:
+  /// `networkAddress` points to a `sockaddr_in` or `sockaddr_in6` at any alignment; `length`,
+  /// when given, is its size in bytes. Throws `unknownServiceType` for any other family and
+  /// `invalidMessageSize` if `length` is shorter than the family's structure. A link-local
+  /// address is presented without a scope embedded in it (KAME).
+  public init(_ networkAddress: UnsafePointer<sockaddr>, length: socklen_t? = nil) throws {
+    let inet: InetSocketAddress
+    do {
+      inet = try InetSocketAddress(UnsafeRawPointer(networkAddress), length: length.map { Int($0) })
+    } catch .unsupportedFamily {
       throw Ocp1Error.unknownServiceType
+    } catch .shortAddress {
+      throw Ocp1Error.invalidMessageSize
+    }
+
+    switch inet {
+    case let .inet(sin):
+      try self.init(socketAddress: sin)
+    case let .inet6(sin6):
+      try self.init(socketAddress: sin6.withoutEmbeddedScope)
     }
   }
 
   private init(socketAddress: some SocketAddress) throws {
     address = try socketAddress.presentationAddressNoPort
-    port = (try? socketAddress.port) ?? 0 // already in host order
+    port = try socketAddress.port // already in host order
   }
 
   public var networkAddress: OcaNetworkAddress {
