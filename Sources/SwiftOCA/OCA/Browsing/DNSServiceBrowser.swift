@@ -585,14 +585,9 @@ let DNSServiceGetAddrInfoBlock_Thunk: _DNSServiceGetAddrInfoReply = {
 }
 
 func _numericHost(_ address: UnsafePointer<sockaddr>) -> String? {
-  let length: Int
-  switch Int32(address.pointee.sa_family) {
-  case AF_INET: length = MemoryLayout<sockaddr_in>.size
-  case AF_INET6: length = MemoryLayout<sockaddr_in6>.size
-  default: return nil
-  }
+  guard let length = try? InetSocketAddress(address).length else { return nil }
   var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
-  guard getnameinfo(address, socklen_t(length), &host, socklen_t(host.count), nil, 0, NI_NUMERICHOST) == 0
+  guard getnameinfo(address, length, &host, socklen_t(host.count), nil, 0, NI_NUMERICHOST) == 0
   else { return nil }
   return String(decoding: host.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
 }
