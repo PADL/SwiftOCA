@@ -218,6 +218,7 @@ PlatformTargets = []
 let CommonPackageDependencies: [Package.Dependency] = [
   .package(url: "https://github.com/apple/swift-async-algorithms", from: "1.0.0"),
   .package(url: "https://github.com/apple/swift-binary-parsing", from: "0.0.2"),
+  .package(url: "https://github.com/apple/swift-asn1", from: "1.7.0"),
   .package(url: "https://github.com/apple/swift-log", from: "1.6.2"),
   .package(url: "https://github.com/apple/swift-system", from: "1.6.4"),
   .package(url: "https://github.com/apple/swift-atomics", from: "1.2.0"),
@@ -300,6 +301,12 @@ let CommonTargets: [Target] = [
       "SwiftOCA",
       "SocketAddress",
       .product(name: "Logging", package: "swift-log"),
+      // locates the SubjectPublicKeyInfo for public key pins
+      .product(
+        name: "SwiftASN1",
+        package: "swift-asn1",
+        condition: .when(traits: ["NonEmbeddedBuild"])
+      ),
     ] + SecureLinuxTargetDependencies,
     swiftSettings: [
       .enableExperimentalFeature("StrictConcurrency"),

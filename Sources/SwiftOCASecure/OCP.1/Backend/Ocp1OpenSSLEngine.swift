@@ -135,6 +135,56 @@ private let _pskClientRejectCertCallback: @convention(c) (
   0
 }
 
+/// A pinning client's pin set, reached from `_publicKeyPinVerifyCallback`
+/// through the callback's argument. A class so the engine can pass an
+/// unretained pointer through the C boundary and outlive the `SSL_CTX`.
+private final class Ocp1OpenSSLPublicKeyPins: Sendable {
+  let pins: Set<Data>
+
+  init(_ pins: Set<Data>) {
+    self.pins = pins
+  }
+}
+
+/// SHA-256 over the DER SubjectPublicKeyInfo of `cert` (RFC 7469 pin-sha256).
+private func _x509PublicKeyPin(_ cert: OpaquePointer) -> Data? {
+  guard let publicKey = X509_get_X509_PUBKEY(cert) else { return nil }
+  let length = i2d_X509_PUBKEY(publicKey, nil)
+  guard length > 0 else { return nil }
+  var spki = [UInt8](repeating: 0, count: Int(length))
+  let written = spki.withUnsafeMutableBufferPointer { buf -> CInt in
+    var cursor = buf.baseAddress
+    return i2d_X509_PUBKEY(publicKey, &cursor)
+  }
+  guard written == length else { return nil }
+  var digest = [UInt8](repeating: 0, count: Int(EVP_MAX_MD_SIZE))
+  var digestLength: CUnsignedInt = 0
+  guard EVP_Digest(spki, spki.count, &digest, &digestLength, EVP_sha256(), nil) == 1 else {
+    return nil
+  }
+  return Data(digest.prefix(Int(digestLength)))
+}
+
+/// A pinning client's server-certificate check, run in place of
+/// `X509_verify_cert`: accepts the peer only when its leaf's public key pin
+/// is in the set, so the chain, hostname and validity dates go unchecked.
+private let _publicKeyPinVerifyCallback: @convention(c) (
+  _ storeCtx: OpaquePointer?,
+  _ arg: UnsafeMutableRawPointer?
+) -> CInt = { storeCtx, arg in
+  guard let storeCtx, let arg else { return 0 }
+  let pinSet = Unmanaged<Ocp1OpenSSLPublicKeyPins>.fromOpaque(arg).takeUnretainedValue()
+  guard let leaf = X509_STORE_CTX_get0_cert(storeCtx),
+        let pin = _x509PublicKeyPin(leaf),
+        pinSet.pins.contains(pin)
+  else {
+    X509_STORE_CTX_set_error(storeCtx, X509_V_ERR_CERT_REJECTED)
+    return 0
+  }
+  X509_STORE_CTX_set_error(storeCtx, X509_V_OK)
+  return 1
+}
+
 /// Ex-data slot used to attach an `Ocp1OpenSSLPSKStore` to each `SSL`.
 private let _sslPSKStoreExIndex: Mutex<CInt> = Mutex(-1)
 
@@ -457,6 +507,8 @@ package actor Ocp1OpenSSLEngine {
   /// TLS → Network (we BIO_read outbound ciphertext from here).
   private var wbio: OpaquePointer?
   private let pskStore: Ocp1OpenSSLPSKStore
+  /// Held for the `SSL_CTX`'s lifetime: its cert-verify callback reads it.
+  private let publicKeyPins: Ocp1OpenSSLPublicKeyPins?
   private var handshakeComplete = false
   private var closed = false
 
@@ -502,8 +554,16 @@ package actor Ocp1OpenSSLEngine {
       throw Ocp1Error.status(.parameterError)
     }
     // Cert-mode clients with verifyPeer need a hostname to verify against;
-    // chain-only validation accepts any cert from the configured CA.
-    if mode == .client, verifyPeer, !Self.credentialIsPSK(credential), hostname == nil {
+    // chain-only validation accepts any cert from the configured CA. A pin
+    // names the device's key, so needs none.
+    let pins = trustRoots?.publicKeyPinSet
+    if mode == .client, verifyPeer, !Self.credentialIsPSK(credential), hostname == nil,
+       pins == nil
+    {
+      throw Ocp1Error.status(.parameterError)
+    }
+    // Pins authenticate a device to a controller, not controllers to a device.
+    if mode == .server, clientTrustRoots?.publicKeyPinSet != nil {
       throw Ocp1Error.status(.parameterError)
     }
     // `.preSharedKey*` is a client-side shape; server PSKs come from the
@@ -514,6 +574,7 @@ package actor Ocp1OpenSSLEngine {
 
     self.transport = transport
     self.mode = mode
+    publicKeyPins = pins.map { Ocp1OpenSSLPublicKeyPins($0) }
     pskStore = switch (mode, credential) {
     case let (.client, .preSharedKey(identity, key)?):
       Ocp1OpenSSLPSKStore(clientIdentity: identity, clientKey: key)
@@ -575,9 +636,11 @@ package actor Ocp1OpenSSLEngine {
         offersPreSharedKey: mode == .server && serverPSKProvider != nil
       )
     } else {
-      // No per-engine credential: assume PSK-only and force the PSK suites.
-      // Default cipher list = cert-only, which would silently deny PSK.
-      guard SSL_CTX_set_cipher_list(ctx, Ocp1OpenSSLPSKCipherList) == 1 else {
+      // No per-engine credential: a server is PSK-only, so force the PSK
+      // suites (the default list would silently deny PSK); a client only
+      // authenticates the server's certificate.
+      let cipherList = mode == .server ? Ocp1OpenSSLPSKCipherList : Ocp1OpenSSLCertCipherList
+      guard SSL_CTX_set_cipher_list(ctx, cipherList) == 1 else {
         SSL_CTX_free(ctx)
         self.ctx = nil
         throw Ocp1OpenSSLError(code: 0, detail: Self.collectErrorMessages())
@@ -624,7 +687,16 @@ package actor Ocp1OpenSSLEngine {
     }
 
     // Server-cert verification: client mode, verifyPeer, cert credential.
-    if mode == .client, verifyPeer, !Self.credentialIsPSK(credential) {
+    if mode == .client, verifyPeer, !Self.credentialIsPSK(credential),
+       let publicKeyPins
+    {
+      SSL_CTX_set_cert_verify_callback(
+        ctx,
+        _publicKeyPinVerifyCallback,
+        Unmanaged.passUnretained(publicKeyPins).toOpaque()
+      )
+      SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, nil)
+    } else if mode == .client, verifyPeer, !Self.credentialIsPSK(credential) {
       do {
         try Self.configureTrustRoots(ctx: ctx, trustRoots: trustRoots)
         try Self.configureRevocation(ctx: ctx, revocation: revocation)
@@ -674,7 +746,7 @@ package actor Ocp1OpenSSLEngine {
     // we're actually checking the cert.
     if let hostname, mode == .client {
       hostname.withCString { _ = COpenSSL_SSL_set_tlsext_host_name(ssl, $0) }
-      if verifyPeer, !Self.credentialIsPSK(credential) {
+      if verifyPeer, !Self.credentialIsPSK(credential), pins == nil {
         hostname.withCString { _ = SSL_set1_host(ssl, $0) }
       }
     }
@@ -770,6 +842,9 @@ package actor Ocp1OpenSSLEngine {
     trustRoots: Ocp1TLSTrustRoots?
   ) throws {
     switch trustRoots {
+    case .publicKeyPins:
+      // Pins replace chain validation on clients; a device refuses them.
+      throw Ocp1Error.status(.parameterError)
     case nil:
       _ = SSL_CTX_set_default_verify_paths(ctx)
     case let .caFile(path):
@@ -971,6 +1046,17 @@ package actor Ocp1OpenSSLEngine {
       }
     }
     return .anonymous
+  }
+
+  /// SHA-256 over the peer certificate's DER SubjectPublicKeyInfo (RFC 7469
+  /// pin-sha256). `nil` before handshake completion or when the peer sent
+  /// no certificate (PSK).
+  package func peerPublicKeyPin() -> Data? {
+    guard handshakeComplete, let ssl,
+          let cert = COpenSSL_SSL_get_peer_certificate(ssl)
+    else { return nil }
+    defer { X509_free(cert) }
+    return _x509PublicKeyPin(cert)
   }
 
   /// Legacy `/CN=alice/O=Acme` form via `X509_NAME_oneline` — good enough

@@ -44,10 +44,11 @@ When the peer presents a certificate, SwiftOCA verifies it against an explicit a
 public enum Ocp1TLSTrustRoots: Sendable {
   case caFile(String)
   case caData(Data)
+  case publicKeyPins(Set<Data>)   // controller (stream) only
 }
 ```
 
-Passing `nil` falls back to platform behaviour — `SSL_CTX_set_default_verify_paths` on Linux, `Network.framework`'s default evaluation on Apple. For PSK-only deployments, trust roots are not consulted; the shared secret authenticates the peer.
+Passing `nil` falls back to platform behaviour — `SSL_CTX_set_default_verify_paths` on Linux, `Network.framework`'s default evaluation on Apple. For PSK-only deployments, trust roots are not consulted; the shared secret authenticates the peer. `.publicKeyPins` replaces chain validation with a public key pin; see [Public key pinning](#public-key-pinning).
 
 ## Peer identity
 
@@ -97,6 +98,25 @@ let options = OcaConnectionOptions(flags: [.disableCertificateVerification])
 ```
 
 This bypasses chain validation _and_ hostname verification on both platforms. Do not ship this enabled — every connect logs a `.critical` audit line so a flag accidentally copied from an example surfaces loudly.
+
+### Public key pinning
+
+A device that generates its own self-signed certificate (802.1AR-style, valid until 9999, minted while its clock may read 1970) cannot be validated against a CA, a hostname or the current time. A controller pins the device's key instead:
+
+```swift
+let connection = try Ocp1TLSStreamConnection(
+  host: "device.local",
+  port: 65010,
+  credential: nil, // present no client certificate
+  trustRoots: .publicKeyPins([pin])
+)
+```
+
+A pin is the SHA-256 digest of the leaf certificate's DER SubjectPublicKeyInfo (RFC 7469 `pin-sha256`, the bytes base64 would encode). The handshake succeeds only when the leaf's pin is in the set; the issuer, chain, hostname and validity dates are not checked, and the TLS handshake still proves the device holds the private key. On Linux the OpenSSL client replaces `X509_verify_cert` with the pin check (`SSL_CTX_set_cert_verify_callback`); on Apple the verify block compares the pin without `SecPolicyCreateSSL` evaluation. An empty set refuses every device. Pins apply to the stream controller connections (`Ocp1TLSStreamConnection`); device endpoints and the DTLS connections refuse them with `.parameterError`. `.disableCertificateVerification` overrides them.
+
+`Ocp1TLSStreamConnection.peerPublicKeyPin` is the pin of the device certificate from the last accepted handshake (`nil` before one, and for PSK). For trust on first use, connect once with `.disableCertificateVerification`, confirm and store `peerPublicKeyPin`, and pass it in `.publicKeyPins` from then on. A device computes its own pin from its key; with swift-crypto, `SHA256.hash(data: publicKey.derRepresentation)`, since `derRepresentation` is the SubjectPublicKeyInfo.
+
+The stream connections accept a `nil` credential: the controller then presents no certificate and only authenticates the device.
 
 ## Device (server) usage
 

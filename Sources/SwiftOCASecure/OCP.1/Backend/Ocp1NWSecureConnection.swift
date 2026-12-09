@@ -25,12 +25,27 @@ import Network
 import SocketAddress
 @_spi(SwiftOCAPrivate)
 import SwiftOCA
+import Synchronization
+
+/// The peer public key pin a client verify block records for
+/// `peerPublicKeyPin`. Verify blocks run on a dispatch queue, hence the lock.
+package final class Ocp1NWPeerPublicKeyPinRecorder: Sendable {
+  private let _pin = Mutex<Data?>(nil)
+
+  package var pin: Data? {
+    _pin.withLock { $0 }
+  }
+
+  package func record(_ pin: Data?) {
+    _pin.withLock { $0 = pin }
+  }
+}
 
 /// OCP.1 TLS-secured TCP connection via Apple's Network.framework. PSK uses
 /// TLS 1.3 external PSK + AEAD; the AES70-mandated TLS_DHE_PSK_WITH_AES_128_
 /// CBC_SHA is appended via raw IANA value (acceptance is best-effort).
 public final class Ocp1NWSecureTCPConnection: OcaNWConnection {
-  private let credential: Ocp1TLSCredential
+  private let credential: Ocp1TLSCredential?
   /// Pre-loaded at init so a bad CA bundle fails construction rather than
   /// silently disabling cert verification.
   private let preloadedAnchors: [SecCertificate]?
@@ -44,31 +59,48 @@ public final class Ocp1NWSecureTCPConnection: OcaNWConnection {
 
   override public var hasTransportLayerSecurity: Bool { true }
 
+  private let peerPublicKeyPinRecorder = Ocp1NWPeerPublicKeyPinRecorder()
+
+  /// SHA-256 over the device certificate's DER SubjectPublicKeyInfo (RFC 7469
+  /// pin-sha256) from the last accepted handshake; `nil` before one, or for
+  /// PSK. Record it on first use and pass it in `.publicKeyPins` thereafter.
+  public nonisolated var peerPublicKeyPin: Data? {
+    peerPublicKeyPinRecorder.pin
+  }
+
   override public var parameters: NWParameters {
     let tls = NWProtocolTLS.Options()
     let sec = tls.securityProtocolOptions
     Ocp1TLSCredential.enforceMinimumTLSProtocol(sec)
     // Pre-validated in init, so apply can't fail here.
-    try? credential.apply(to: sec)
+    try? credential?.apply(to: sec)
     // SNI without rewriting the NWEndpoint; the transport destination stays
     // at `_deviceAddress` for parity with the OpenSSL backend.
     if let serverHostname {
       serverHostname.withCString { sec_protocol_options_set_tls_server_name(sec, $0) }
     }
+    // Parameters are built per connection attempt, which records its own pin.
+    peerPublicKeyPinRecorder.record(nil)
     // Gate the permissive verify block to cert credentials: in PSK mode
     // it would only fire on a cert-downgrade attempt, and we'd rather fail
     // closed there.
-    if options.flags.contains(.disableCertificateVerification),
-       Self.credentialIsCert(credential)
-    {
-      Self.installPermissiveVerifyBlock(sec)
-    } else if Self.credentialIsCert(credential) {
+    let authenticatesCertificate = Self.authenticatesServerCertificate(credential)
+    if options.flags.contains(.disableCertificateVerification), authenticatesCertificate {
+      Self.installPermissiveVerifyBlock(sec, peerPublicKeyPin: peerPublicKeyPinRecorder)
+    } else if authenticatesCertificate, let pins = trustRoots?.publicKeyPinSet {
+      Self.installPublicKeyPinVerifyBlock(
+        sec,
+        pins: pins,
+        peerPublicKeyPin: peerPublicKeyPinRecorder
+      )
+    } else if authenticatesCertificate {
       Self.installVerifyBlock(
         sec,
         role: .client,
         anchors: preloadedAnchors,
         hostname: serverHostname,
-        revocation: revocation
+        revocation: revocation,
+        peerPublicKeyPin: peerPublicKeyPinRecorder
       )
     } else {
       // PSK client: install a fail-closed verify block so a server that
@@ -81,11 +113,51 @@ public final class Ocp1NWSecureTCPConnection: OcaNWConnection {
 
   /// Verify block that accepts everything. Only used when the caller opts
   /// into `disableCertificateVerification`.
-  fileprivate nonisolated static func installPermissiveVerifyBlock(_ sec: sec_protocol_options_t) {
+  fileprivate nonisolated static func installPermissiveVerifyBlock(
+    _ sec: sec_protocol_options_t,
+    peerPublicKeyPin: Ocp1NWPeerPublicKeyPinRecorder? = nil
+  ) {
     let queue = DispatchQueue.global(qos: .userInitiated)
-    sec_protocol_options_set_verify_block(sec, { _, _, complete in
+    sec_protocol_options_set_verify_block(sec, { metadata, _, complete in
+      peerPublicKeyPin?.record(peerLeafPublicKeyPin(metadata))
       complete(true)
     }, queue)
+  }
+
+  /// Accepts the server only when its leaf's public key pin is in `pins`;
+  /// no `SecPolicyCreateSSL` evaluation, so the chain, hostname and
+  /// validity dates go unchecked.
+  fileprivate nonisolated static func installPublicKeyPinVerifyBlock(
+    _ sec: sec_protocol_options_t,
+    pins: Set<Data>,
+    peerPublicKeyPin: Ocp1NWPeerPublicKeyPinRecorder
+  ) {
+    let queue = DispatchQueue.global(qos: .userInitiated)
+    sec_protocol_options_set_verify_block(sec, { metadata, _, complete in
+      guard let pin = peerLeafPublicKeyPin(metadata), pins.contains(pin) else {
+        complete(false)
+        return
+      }
+      peerPublicKeyPin.record(pin)
+      complete(true)
+    }, queue)
+  }
+
+  /// SHA-256 over the peer leaf's DER SubjectPublicKeyInfo, read from the
+  /// handshake metadata a verify block receives.
+  private nonisolated static func peerLeafPublicKeyPin(
+    _ metadata: sec_protocol_metadata_t
+  ) -> Data? {
+    var leaf: SecCertificate?
+    sec_protocol_metadata_access_peer_certificate_chain(metadata, { certificate in
+      if leaf == nil { leaf = sec_certificate_copy_ref(certificate).takeRetainedValue() }
+    })
+    guard let leaf,
+          let spki = Ocp1TLSPublicKeyPin.subjectPublicKeyInfo(
+            inCertificate: SecCertificateCopyData(leaf) as Data
+          )
+    else { return nil }
+    return Data(SHA256.hash(data: spki))
   }
 
   /// Runs after chain validation; returning `false` rejects the handshake
@@ -102,20 +174,22 @@ public final class Ocp1NWSecureTCPConnection: OcaNWConnection {
   }
 
   /// Re-roots trust at `anchors`, pins hostname only in client role,
-  /// runs `peerValidator` against the leaf if supplied.
+  /// runs `peerValidator` against the leaf if supplied, and records an
+  /// accepted leaf's public key pin in `peerPublicKeyPin`.
   fileprivate nonisolated static func installVerifyBlock(
     _ sec: sec_protocol_options_t,
     role: PeerRole,
     anchors: [SecCertificate]?,
     hostname: String?,
     revocation: Ocp1TLSRevocationOptions = .disabled,
-    peerValidator: PeerCertificateValidator? = nil
+    peerValidator: PeerCertificateValidator? = nil,
+    peerPublicKeyPin: Ocp1NWPeerPublicKeyPinRecorder? = nil
   ) {
     let queue = DispatchQueue.global(qos: .userInitiated)
     let cfAnchors = anchors.map { $0 as CFArray }
     let policyHostname = hostname.map { $0 as CFString }
     let revocationEnabled = revocation.flags.contains(.enabled)
-    sec_protocol_options_set_verify_block(sec, { _, trustRef, complete in
+    sec_protocol_options_set_verify_block(sec, { metadata, trustRef, complete in
       let secTrust = sec_trust_copy_ref(trustRef).takeRetainedValue()
       let sslPolicy: SecPolicy = switch role {
       case .client: SecPolicyCreateSSL(true, policyHostname)
@@ -145,6 +219,7 @@ public final class Ocp1NWSecureTCPConnection: OcaNWConnection {
         complete(peerValidator(identity))
         return
       }
+      peerPublicKeyPin?.record(peerLeafPublicKeyPin(metadata))
       complete(true)
     }, queue)
   }
@@ -204,6 +279,9 @@ public final class Ocp1NWSecureTCPConnection: OcaNWConnection {
       pemData = try? Data(contentsOf: URL(fileURLWithPath: path))
     case let .caData(data):
       pemData = data
+    case .publicKeyPins:
+      // Pins replace anchors on a stream client only.
+      throw Ocp1Error.status(.parameterError)
     }
     guard let raw = pemData, let text = String(data: raw, encoding: .utf8) else {
       throw Ocp1Error.status(.parameterError)
@@ -240,6 +318,14 @@ public final class Ocp1NWSecureTCPConnection: OcaNWConnection {
     }
   }
 
+  /// `true` unless the client authenticates with a PSK: a certificate
+  /// credential, or none, verifies the server's certificate.
+  private nonisolated static func authenticatesServerCertificate(
+    _ credential: Ocp1TLSCredential?
+  ) -> Bool {
+    credential.map(Self.credentialIsCert) ?? true
+  }
+
   /// Used for SNI and as the `SecPolicyCreateSSL` hostname in the verify
   /// block; the `NWEndpoint` is left at the IP from `deviceAddress`.
   private let serverHostname: String?
@@ -248,21 +334,22 @@ public final class Ocp1NWSecureTCPConnection: OcaNWConnection {
 
   private init(
     addressState: OcaDeviceAddressState,
-    credential: Ocp1TLSCredential,
+    credential: Ocp1TLSCredential?,
     hostname: String?,
     trustRoots: Ocp1TLSTrustRoots?,
     revocation: Ocp1TLSRevocationOptions,
     options: OcaConnectionOptions
   ) throws {
-    try credential.validate()
+    try credential?.validate()
     let verifyPeer = !options.flags.contains(.disableCertificateVerification)
-    if verifyPeer, Self.credentialIsCert(credential), hostname == nil {
+    let pinned = trustRoots?.publicKeyPinSet != nil
+    if verifyPeer, Self.authenticatesServerCertificate(credential), hostname == nil, !pinned {
       // Cert + verifyPeer needs a hostname; chain-only would accept any
-      // cert from the configured CA.
+      // cert from the configured CA. A pin names the device's key.
       throw Ocp1Error.status(.parameterError)
     }
-    try credential.validateAppleLoad()
-    let preloaded = try Self.loadAnchorCertificates(from: trustRoots)
+    try credential?.validateAppleLoad()
+    let preloaded = pinned ? nil : try Self.loadAnchorCertificates(from: trustRoots)
 
     self.credential = credential
     serverHostname = hostname
@@ -279,7 +366,7 @@ public final class Ocp1NWSecureTCPConnection: OcaNWConnection {
   /// exists for callers that have already resolved the address.
   package convenience init(
     deviceAddress: Data,
-    credential: Ocp1TLSCredential,
+    credential: Ocp1TLSCredential?,
     sniHostname: String? = nil,
     trustRoots: Ocp1TLSTrustRoots? = nil,
     revocation: Ocp1TLSRevocationOptions = .disabled,
@@ -298,11 +385,12 @@ public final class Ocp1NWSecureTCPConnection: OcaNWConnection {
 
   /// Connect to `host`:`port`, resolved natively by Network.framework on each
   /// connect attempt. `host` is also the TLS server name (SNI / certificate
-  /// verification).
+  /// verification). A `nil` credential presents no client certificate and
+  /// only authenticates the device's.
   public convenience init(
     host: String,
     port: UInt16,
-    credential: Ocp1TLSCredential,
+    credential: Ocp1TLSCredential?,
     trustRoots: Ocp1TLSTrustRoots? = nil,
     revocation: Ocp1TLSRevocationOptions = .disabled,
     options: OcaConnectionOptions = OcaConnectionOptions()
@@ -319,7 +407,7 @@ public final class Ocp1NWSecureTCPConnection: OcaNWConnection {
 
   public convenience init(
     path: String,
-    credential: Ocp1TLSCredential,
+    credential: Ocp1TLSCredential?,
     options: OcaConnectionOptions = OcaConnectionOptions()
   ) throws {
     let address = try AnySocketAddress(

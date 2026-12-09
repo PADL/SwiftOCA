@@ -48,8 +48,9 @@ public final class Ocp1OpenSSLConnection: OcaConnection, OcaMutableSocketAddress
   private let _ring: IORing
   package let _deviceAddressState: Mutex<OcaDeviceAddressState>
   private let _socket: Mutex<Socket?> = .init(nil)
-  private let _credential: Ocp1TLSCredential
+  private let _credential: Ocp1TLSCredential?
   private let _engine: Ocp1OpenSSLEngine
+  private let _peerPublicKeyPin: Mutex<Data?> = .init(nil)
 
   override public var connectionPrefix: String {
     "\(OcaSecureTcpConnectionPrefix)/\(_currentPresentationAddress)"
@@ -58,9 +59,16 @@ public final class Ocp1OpenSSLConnection: OcaConnection, OcaMutableSocketAddress
   override public var isDatagram: Bool { false }
   override public var hasTransportLayerSecurity: Bool { true }
 
+  /// SHA-256 over the device certificate's DER SubjectPublicKeyInfo (RFC 7469
+  /// pin-sha256) from the last completed handshake; `nil` before one, or for
+  /// PSK. Record it on first use and pass it in `.publicKeyPins` thereafter.
+  public nonisolated var peerPublicKeyPin: Data? {
+    _peerPublicKeyPin.withLock { $0 }
+  }
+
   private init(
     addressState: OcaDeviceAddressState,
-    credential: Ocp1TLSCredential,
+    credential: Ocp1TLSCredential?,
     hostname: String?,
     trustRoots: Ocp1TLSTrustRoots?,
     revocation: Ocp1TLSRevocationOptions,
@@ -89,7 +97,7 @@ public final class Ocp1OpenSSLConnection: OcaConnection, OcaMutableSocketAddress
   /// exists for callers that have already resolved the address.
   package convenience init(
     deviceAddress: Data,
-    credential: Ocp1TLSCredential,
+    credential: Ocp1TLSCredential?,
     sniHostname: String? = nil,
     trustRoots: Ocp1TLSTrustRoots? = nil,
     revocation: Ocp1TLSRevocationOptions = .disabled,
@@ -111,7 +119,7 @@ public final class Ocp1OpenSSLConnection: OcaConnection, OcaMutableSocketAddress
   /// `sniHostname` is the TLS server name (SNI / certificate verification) only.
   package convenience init(
     deviceAddresses: [Data],
-    credential: Ocp1TLSCredential,
+    credential: Ocp1TLSCredential?,
     sniHostname: String? = nil,
     trustRoots: Ocp1TLSTrustRoots? = nil,
     revocation: Ocp1TLSRevocationOptions = .disabled,
@@ -133,10 +141,12 @@ public final class Ocp1OpenSSLConnection: OcaConnection, OcaMutableSocketAddress
 
   /// Connect to `host`:`port`, resolved to candidate addresses on each connect
   /// attempt. `host` is also the TLS server name (SNI / certificate verification).
+  /// A `nil` credential presents no client certificate and only authenticates
+  /// the device's.
   public convenience init(
     host: String,
     port: UInt16,
-    credential: Ocp1TLSCredential,
+    credential: Ocp1TLSCredential?,
     trustRoots: Ocp1TLSTrustRoots? = nil,
     revocation: Ocp1TLSRevocationOptions = .disabled,
     options: OcaConnectionOptions = OcaConnectionOptions(),
@@ -155,7 +165,7 @@ public final class Ocp1OpenSSLConnection: OcaConnection, OcaMutableSocketAddress
 
   public convenience init(
     path: String,
-    credential: Ocp1TLSCredential,
+    credential: Ocp1TLSCredential?,
     options: OcaConnectionOptions = OcaConnectionOptions(),
     ring: IORing = .shared
   ) throws {
@@ -187,6 +197,7 @@ public final class Ocp1OpenSSLConnection: OcaConnection, OcaMutableSocketAddress
     // Engine carries SSL state across attempts; reset before each so a
     // prior failed handshake (or candidate) can't bleed into the next.
     await _engine.reset()
+    _peerPublicKeyPin.withLock { $0 = nil }
     let socket = try Socket(
       ring: _ring,
       domain: deviceAddress.family,
@@ -212,6 +223,8 @@ public final class Ocp1OpenSSLConnection: OcaConnection, OcaMutableSocketAddress
       _socket.withLock { $0 = nil }
       throw error
     }
+    let pin = await _engine.peerPublicKeyPin()
+    _peerPublicKeyPin.withLock { $0 = pin }
   }
 
   override public func disconnectDevice() async throws {
