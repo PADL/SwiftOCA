@@ -684,6 +684,11 @@ package actor Ocp1OpenSSLEngine {
       // DHE suites, the AES70-mandated DHE-PSK-AES128-CBC-SHA among them,
       // need server DH parameters; without them OpenSSL never selects one.
       _ = COpenSSL_SSL_CTX_set_dh_auto(ctx, 1)
+      // At security level 1, automatic DH gives AES-128 suites a 1024-bit
+      // group; level 2 raises it to 2048 bits. Keep a higher configured level.
+      if SSL_CTX_get_security_level(ctx) < 2 {
+        SSL_CTX_set_security_level(ctx, 2)
+      }
     }
 
     // Server-cert verification: client mode, verifyPeer, cert credential.

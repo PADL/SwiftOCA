@@ -99,6 +99,33 @@ final class OpenSSLCertificateAndPSKTests: XCTestCase {
     XCTAssertEqual(identity, .preSharedKey(identity: OcaPreSharedKeyIdentityHint))
   }
 
+  /// Automatic DH follows the security level; a level-1 server would offer
+  /// a 1024-bit group for AES-128. The client accepts any group (level 0).
+  func testMandatedPSKSuiteUsesDHGroupAtLeast2048Bits() async throws {
+    let server = try Ocp1OpenSSLEngine(
+      mode: .server,
+      credential: nil,
+      serverPSKProvider: FixturePSKProvider()
+    )
+    let (clientPipe, serverPipe) = PipeByteStream.makePair()
+    async let dhBits: CInt = {
+      let raw = try RawOpenSSLClient(
+        maxVersion: TLS1_2_VERSION,
+        cipherList: "DHE-PSK-AES128-CBC-SHA:@SECLEVEL=0",
+        preSharedKey: true
+      )
+      try await raw.handshake(over: clientPipe)
+      XCTAssertEqual(raw.cipherName, "DHE-PSK-AES128-CBC-SHA")
+      return raw.peerTemporaryKeyBits
+    }()
+    async let serverDone: Void = server.handshake(
+      read: { c in try await serverPipe.read(count: c, awaitingAllRead: false) },
+      write: { d in try await serverPipe.write(d) }
+    )
+    let (bits, _) = try await (dhBits, serverDone)
+    XCTAssertGreaterThanOrEqual(bits, 2048)
+  }
+
   func testTLS13ClientAuthenticatesP384Certificate() async throws {
     let server = try serverEngine(TLSCertificateFixture())
     let (version, cipher, identity) = try await handshake(
@@ -204,6 +231,14 @@ private final class RawOpenSSLClient {
   }
 
   var protocolVersion: CInt { SSL_version(ssl) }
+
+  /// Size of the server's ephemeral (EC)DH key, or 0 when there is none.
+  var peerTemporaryKeyBits: CInt {
+    var key: OpaquePointer?
+    guard SSL_ctrl(ssl, SSL_CTRL_GET_PEER_TMP_KEY, 0, &key) == 1, let key else { return 0 }
+    defer { EVP_PKEY_free(key) }
+    return EVP_PKEY_get_bits(key)
+  }
 
   var cipherName: String {
     String(cString: SSL_CIPHER_get_name(SSL_get_current_cipher(ssl)))
