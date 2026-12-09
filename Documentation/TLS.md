@@ -143,6 +143,8 @@ When the endpoint starts it captures the security manager as an `OcaPreSharedKey
 
 `clientCertificateTrustRoots:` enables mutual TLS for certificate-based handshakes. Importantly it does _not_ preclude PSK: PSK clients are authenticated by the shared secret and bypass the `SSL_VERIFY_PEER` requirement at handshake time. The two are independent authentication paths registered against the same TLS context. A controller without a registered PSK identity must present a cert that chains to one of `clientCertificateTrustRoots`; a PSK controller is admitted without presenting a cert.
 
+On Linux, a server holding a certificate also offers the TLS 1.2 PSK suites (after the certificate suites) whenever a PSK provider is armed, so a TLS 1.2-only AES70 controller still negotiates `TLS_DHE_PSK_WITH_AES_128_CBC_SHA` against a device that serves a certificate. Servers enable OpenSSL's automatic DH parameters, without which no DHE suite (the mandated one included) is ever selected. ECDSA P-384 device certificates work over TLS 1.3 (`ecdsa_secp384r1_sha384`) and TLS 1.2 (`ECDHE-ECDSA-*` over secp384r1) with OpenSSL's default groups and signature algorithms.
+
 ## TLS 1.3 external PSK (Linux)
 
 On Linux, SwiftOCA wires both TLS 1.2 PSK (`SSL_CTX_set_psk_{server,client}_callback`) and TLS 1.3 external PSK (`SSL_CTX_set_psk_{find,use}_session_callback`, RFC 8446 §4.2.11) simultaneously, so the peer's preference wins:

@@ -424,6 +424,14 @@ package let Ocp1OpenSSLCertCipherList = [
   "DHE-RSA-AES128-GCM-SHA256",
 ].joined(separator: ":")
 
+/// TLS 1.2 suites of a server holding a certificate and a PSK provider: the
+/// cert-mode suites first, then the PSK suites, so a TLS 1.2-only PSK peer
+/// still finds the AES70-mandated `DHE-PSK-AES128-CBC-SHA`.
+package let Ocp1OpenSSLCertAndPSKCipherList = [
+  Ocp1OpenSSLCertCipherList,
+  Ocp1OpenSSLPSKCipherList,
+].joined(separator: ":")
+
 /// Transport-agnostic OpenSSL TLS engine. Owns the `SSL_CTX`/`SSL` and a
 /// pair of memory BIOs; callers drive bytes through `read`/`write` closures
 /// bound to whatever byte stream they hold. All `SSL_*` calls run on the
@@ -561,7 +569,11 @@ package actor Ocp1OpenSSLEngine {
     }
 
     if let credential {
-      try Self.configureCredential(ctx: ctx, credential: credential)
+      try Self.configureCredential(
+        ctx: ctx,
+        credential: credential,
+        offersPreSharedKey: mode == .server && serverPSKProvider != nil
+      )
     } else {
       // No per-engine credential: assume PSK-only and force the PSK suites.
       // Default cipher list = cert-only, which would silently deny PSK.
@@ -606,6 +618,9 @@ package actor Ocp1OpenSSLEngine {
     _ = COpenSSL_SSL_CTX_set_max_early_data(ctx, 0)
     if mode == .server {
       _ = SSL_CTX_set_options(ctx, COpenSSL_SSL_OP_CIPHER_SERVER_PREFERENCE)
+      // DHE suites, the AES70-mandated DHE-PSK-AES128-CBC-SHA among them,
+      // need server DH parameters; without them OpenSSL never selects one.
+      _ = COpenSSL_SSL_CTX_set_dh_auto(ctx, 1)
     }
 
     // Server-cert verification: client mode, verifyPeer, cert credential.
@@ -1164,15 +1179,19 @@ package actor Ocp1OpenSSLEngine {
 
   // MARK: - One-time setup helpers
 
+  /// `offersPreSharedKey` adds the PSK suites to a certificate's TLS 1.2
+  /// list: a server whose PSK callbacks are armed must also offer them.
   private static func configureCredential(
     ctx: OpaquePointer,
-    credential: Ocp1TLSCredential
+    credential: Ocp1TLSCredential,
+    offersPreSharedKey: Bool
   ) throws {
     switch credential {
     case .preSharedKey, .preSharedKeyProvider:
       // Restrict TLS 1.2 to PSK suites — without a configured cert, cert
       // suites would just fail. TLS 1.3 PSK uses its own session pinning.
       _ = SSL_CTX_set_cipher_list(ctx, Ocp1OpenSSLPSKCipherList)
+      return
     case let .certificateFile(certPath, keyPath):
       try certPath.withCString { cert in
         try throwingOpenSSLError { SSL_CTX_use_certificate_chain_file(ctx, cert) }
@@ -1181,18 +1200,19 @@ package actor Ocp1OpenSSLEngine {
         try throwingOpenSSLError { SSL_CTX_use_PrivateKey_file(ctx, key, SSL_FILETYPE_PEM) }
       }
       try throwingOpenSSLError { SSL_CTX_check_private_key(ctx) }
-      try throwingOpenSSLError { SSL_CTX_set_cipher_list(ctx, Ocp1OpenSSLCertCipherList) }
     case let .certificatePEM(certificate, privateKey):
       try configurePEMInMemory(ctx: ctx, certificate: certificate, privateKey: privateKey)
-      try throwingOpenSSLError { SSL_CTX_set_cipher_list(ctx, Ocp1OpenSSLCertCipherList) }
     case let .pkcs12(data, password):
       try configurePKCS12(ctx: ctx, data: data, password: password)
-      try throwingOpenSSLError { SSL_CTX_set_cipher_list(ctx, Ocp1OpenSSLCertCipherList) }
     #if canImport(Security)
     case .identity:
       throw Ocp1Error.unknownServiceType
     #endif
     }
+    let cipherList = offersPreSharedKey
+      ? Ocp1OpenSSLCertAndPSKCipherList
+      : Ocp1OpenSSLCertCipherList
+    try throwingOpenSSLError { SSL_CTX_set_cipher_list(ctx, cipherList) }
   }
 
   private static func configurePEMInMemory(

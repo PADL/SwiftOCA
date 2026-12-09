@@ -77,6 +77,10 @@ static inline int COpenSSL_SSL_CTX_set_max_early_data(SSL_CTX *ctx, uint32_t max
   return SSL_CTX_set_max_early_data(ctx, max);
 }
 
+static inline long COpenSSL_SSL_CTX_set_dh_auto(SSL_CTX *ctx, int onoff) {
+  return SSL_CTX_set_dh_auto(ctx, onoff);
+}
+
 static inline X509 *COpenSSL_SSL_get_peer_certificate(const SSL *ssl) {
   return SSL_get_peer_certificate(ssl);
 }
