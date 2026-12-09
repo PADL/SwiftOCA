@@ -28,6 +28,8 @@ import SwiftOCA
 public let OcaSecureTcpConnectionPrefix = "ocasec/tcp"
 /// Connection-prefix shown in logging for DTLS-secured UDP transports.
 public let OcaSecureUdpConnectionPrefix = "ocasec/udp"
+/// Connection-prefix shown in logging for TLS-secured TCP transports carrying OCP.2 (JSON).
+public let OcaJsonSecureTcpConnectionPrefix = "ocajsonsec/tcp"
 
 /// Credential for OCP.1 TLS authentication. AES70-2024 mandates
 /// `TLS_DHE_PSK_WITH_AES_128_CBC_SHA` with PSK identity hint `OCA-PSK`; the
