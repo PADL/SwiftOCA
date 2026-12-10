@@ -44,10 +44,11 @@ When the peer presents a certificate, SwiftOCA verifies it against an explicit a
 public enum Ocp1TLSTrustRoots: Sendable {
   case caFile(String)
   case caData(Data)
+  case publicKeyPins(Set<Data>)   // controller (stream) only
 }
 ```
 
-Passing `nil` falls back to platform behaviour — `SSL_CTX_set_default_verify_paths` on Linux, `Network.framework`'s default evaluation on Apple. For PSK-only deployments, trust roots are not consulted; the shared secret authenticates the peer.
+Passing `nil` falls back to platform behaviour — `SSL_CTX_set_default_verify_paths` on Linux, `Network.framework`'s default evaluation on Apple. For PSK-only deployments, trust roots are not consulted; the shared secret authenticates the peer. `.publicKeyPins` replaces chain validation with a public key pin; see [Public key pinning](#public-key-pinning).
 
 ## Peer identity
 
@@ -98,6 +99,25 @@ let options = OcaConnectionOptions(flags: [.disableCertificateVerification])
 
 This bypasses chain validation _and_ hostname verification on both platforms. Do not ship this enabled — every connect logs a `.critical` audit line so a flag accidentally copied from an example surfaces loudly.
 
+### Public key pinning
+
+A device that generates its own self-signed certificate (802.1AR-style, valid until 9999, minted while its clock may read 1970) cannot be validated against a CA, a hostname or the current time. A controller pins the device's key instead:
+
+```swift
+let connection = try Ocp1TLSStreamConnection(
+  host: "device.local",
+  port: 65010,
+  credential: nil, // present no client certificate
+  trustRoots: .publicKeyPins([pin])
+)
+```
+
+A pin is the SHA-256 digest of the leaf certificate's DER SubjectPublicKeyInfo (RFC 7469 `pin-sha256`, the bytes base64 would encode). The handshake succeeds only when the leaf's pin is in the set; the issuer, chain, hostname and validity dates are not checked, and the TLS handshake still proves the device holds the private key. On Linux the OpenSSL client replaces `X509_verify_cert` with the pin check (`SSL_CTX_set_cert_verify_callback`); on Apple the verify block compares the pin without `SecPolicyCreateSSL` evaluation. An empty set refuses every device. Pins apply to the stream controller connections (`Ocp1TLSStreamConnection`); device endpoints and the DTLS connections refuse them with `.parameterError`. `.disableCertificateVerification` overrides them.
+
+`Ocp1TLSStreamConnection.peerPublicKeyPin` is the pin of the device certificate from the last accepted handshake (`nil` before one, and for PSK). For trust on first use, connect once with `.disableCertificateVerification`, confirm and store `peerPublicKeyPin`, and pass it in `.publicKeyPins` from then on. A device computes its own pin from its key; with swift-crypto, `SHA256.hash(data: publicKey.derRepresentation)`, since `derRepresentation` is the SubjectPublicKeyInfo.
+
+The stream connections accept a `nil` credential: the controller then presents no certificate and only authenticates the device.
+
 ## Device (server) usage
 
 The device-side endpoint accepts at most one server credential, plus optional trust roots used to authenticate connecting controllers (mTLS):
@@ -142,6 +162,8 @@ When the endpoint starts it captures the security manager as an `OcaPreSharedKey
 ### mTLS and PSK coexistence
 
 `clientCertificateTrustRoots:` enables mutual TLS for certificate-based handshakes. Importantly it does _not_ preclude PSK: PSK clients are authenticated by the shared secret and bypass the `SSL_VERIFY_PEER` requirement at handshake time. The two are independent authentication paths registered against the same TLS context. A controller without a registered PSK identity must present a cert that chains to one of `clientCertificateTrustRoots`; a PSK controller is admitted without presenting a cert.
+
+On Linux, a server holding a certificate also offers the TLS 1.2 PSK suites (after the certificate suites) whenever a PSK provider is armed, so a TLS 1.2-only AES70 controller still negotiates `TLS_DHE_PSK_WITH_AES_128_CBC_SHA` against a device that serves a certificate. Servers enable OpenSSL's automatic DH parameters, without which no DHE suite (the mandated one included) is ever selected, and raise the security level to at least 2 so that those parameters are at least 2048 bits (level 1 gives AES-128 suites a 1024-bit group). ECDSA P-384 device certificates work over TLS 1.3 (`ecdsa_secp384r1_sha384`) and TLS 1.2 (`ECDHE-ECDSA-*` over secp384r1) with OpenSSL's default groups and signature algorithms.
 
 ## TLS 1.3 external PSK (Linux)
 

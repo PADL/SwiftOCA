@@ -97,12 +97,26 @@ public extension Ocp1TLSCredential {
 }
 
 /// Source of TLS trust anchors. `nil` on a connection means "use the
-/// platform default"; supply a value to re-root trust at a private CA.
+/// platform default"; supply a value to re-root trust at a private CA, or
+/// to pin the device's public key.
 public enum Ocp1TLSTrustRoots: Sendable {
   /// PEM CA bundle on disk.
   case caFile(String)
   /// PEM CA bundle held in memory.
   case caData(Data)
+  /// SHA-256 digests of the server leaf's DER SubjectPublicKeyInfo (RFC 7469
+  /// pin-sha256). The server is accepted when its leaf's digest is in the
+  /// set; the chain, issuer, hostname and validity dates are not checked, so
+  /// a self-signed device certificate works whatever the device's clock says.
+  /// Controllers (stream connections) only; device endpoints refuse it.
+  case publicKeyPins(Set<Data>)
+}
+
+package extension Ocp1TLSTrustRoots {
+  /// The pins of `.publicKeyPins`, `nil` for a CA bundle.
+  var publicKeyPinSet: Set<Data>? {
+    if case let .publicKeyPins(pins) = self { pins } else { nil }
+  }
 }
 
 /// CRL bundle for OpenSSL revocation checking. Apple ignores this — its
