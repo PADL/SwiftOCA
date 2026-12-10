@@ -16,9 +16,15 @@
 
 #if canImport(dnssd)
 
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
 @_spi(SwiftOCAPrivate) import SwiftOCA
 @_spi(SwiftOCAPrivate) import SwiftOCADevice
 import Logging
+import SocketAddress
 import XCTest
 
 /// Exercises registration, browsing and resolution against whichever DNS-SD responder
@@ -44,6 +50,66 @@ final class DNSServiceRegistrationTests: XCTestCase {
       let value = await group.next() ?? nil
       group.cancelAll()
       return value
+    }
+  }
+
+  /// Every value of `stream` that arrives within `duration`.
+  private func values<T: Sendable>(
+    of stream: AsyncStream<T>,
+    within duration: Duration,
+    where predicate: @escaping @Sendable (T) -> Bool
+  ) async -> [T] {
+    let collector = Task {
+      var values = [T]()
+      for await value in stream where predicate(value) {
+        values.append(value)
+      }
+      return values
+    }
+    try? await Task.sleep(for: duration)
+    collector.cancel()
+    return await collector.value
+  }
+
+  /// The name of an interface that is up, is not a loopback one and has an IPv4 address; nil
+  /// if the host has none.
+  private func multicastInterfaceName() -> String? {
+    var ifaddrs: UnsafeMutablePointer<ifaddrs>?
+    guard getifaddrs(&ifaddrs) == 0 else { return nil }
+    defer { freeifaddrs(ifaddrs) }
+    for ifa in sequence(first: ifaddrs, next: { $0?.pointee.ifa_next }) {
+      guard let ifa, let address = ifa.pointee.ifa_addr,
+            address.pointee.sa_family == sa_family_t(AF_INET) else { continue }
+      let flags = UInt32(ifa.pointee.ifa_flags)
+      guard flags & UInt32(IFF_UP) != 0, flags & UInt32(IFF_LOOPBACK) == 0,
+            flags & UInt32(IFF_MULTICAST) != 0 else { continue }
+      return String(cString: ifa.pointee.ifa_name)
+    }
+    return nil
+  }
+
+  private func listenerAddress(_ presentationAddress: String) throws -> any SocketAddress {
+    try sockaddr_in(family: sa_family_t(AF_INET), presentationAddress: presentationAddress)
+  }
+
+  private func makeRegistrar(
+    name: String,
+    address: (any SocketAddress)?,
+    interfaceName: String? = nil,
+    port: UInt16
+  ) async throws -> Task<(), Never> {
+    let deviceManager = try await OcaDeviceManager(deviceDelegate: nil)
+    await { @OcaDevice in deviceManager.deviceName = name }()
+    return Task { @OcaDevice in
+      await advertiseDNSService(
+        serviceType: Self.regType,
+        address: address,
+        interfaceName: interfaceName,
+        port: port,
+        txtRecord: [("txtvers", "1")],
+        deviceManager: deviceManager,
+        logger: Logger(label: "test")
+      )
     }
   }
 
@@ -154,6 +220,59 @@ final class DNSServiceRegistrationTests: XCTestCase {
     await registrar.value
     let removed = await first(for: browse, where: { !$0.isAdded && $0.name == renamed })
     XCTAssertNotNil(removed)
+  }
+
+  /// A service whose listener is bound to an interface is announced on that interface alone,
+  /// as an endpoint bound to it is.
+  func testARegistrarBoundToAnInterfaceIsFoundOnThatInterfaceAlone() async throws {
+    guard let interfaceName = multicastInterfaceName() else {
+      throw XCTSkip("no interface to announce a service on")
+    }
+    let name = "SwiftOCA bound \(UInt32.random(in: 0...UInt32.max))"
+    let browse = try DNSServiceDiscovery.browse(regType: Self.regType)
+    let registrar = try await makeRegistrar(
+      name: name,
+      address: listenerAddress("0.0.0.0:49155"),
+      interfaceName: interfaceName,
+      port: 49155
+    )
+    let found = await values(of: browse, within: .seconds(3)) { $0.isAdded && $0.name == name }
+    registrar.cancel()
+    await registrar.value
+    guard !found.isEmpty else {
+      throw XCTSkip("no DNS-SD responder reported the registered service")
+    }
+    XCTAssertEqual(Set(found.map(\.interfaceIndex)), [if_nametoindex(interfaceName)])
+  }
+
+  /// A service whose listener is at a loopback address is not announced, as such an endpoint's
+  /// are not; one at the wildcard address, registered beside it, shows the responder answers.
+  func testARegistrarForALoopbackListenerAnnouncesNothing() async throws {
+    let suffix = UInt32.random(in: 0...UInt32.max)
+    let loopbackName = "SwiftOCA loopback \(suffix)"
+    let wildcardName = "SwiftOCA wildcard \(suffix)"
+    let browse = try DNSServiceDiscovery.browse(regType: Self.regType)
+    let loopback = try await makeRegistrar(
+      name: loopbackName,
+      address: listenerAddress("127.0.0.1:49156"),
+      port: 49156
+    )
+    let wildcard = try await makeRegistrar(
+      name: wildcardName,
+      address: listenerAddress("0.0.0.0:49157"),
+      port: 49157
+    )
+    let found = await values(of: browse, within: .seconds(3)) {
+      $0.isAdded && ($0.name == loopbackName || $0.name == wildcardName)
+    }
+    loopback.cancel()
+    wildcard.cancel()
+    await loopback.value
+    await wildcard.value
+    guard found.contains(where: { $0.name == wildcardName }) else {
+      throw XCTSkip("no DNS-SD responder reported the registered service")
+    }
+    XCTAssertFalse(found.contains { $0.name == loopbackName })
   }
 }
 

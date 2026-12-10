@@ -17,9 +17,16 @@
 @_spi(SwiftOCAPrivate)
 import SwiftOCA
 import Logging
+import SocketAddress
 
 /// Advertises a service of the caller's DNS-SD type (not an OCA endpoint's) under the device's
 /// name, registering it again whenever the device is renamed, until the task is cancelled.
+///
+/// A service whose listener is at `address`, bound to the interface `interfaceName` if given,
+/// is announced where an endpoint at that address would be: on every interface for a wildcard
+/// address, else on the interface holding the address or the one the socket is bound to, looked
+/// up again at each registration; not at all for a loopback address, or if there is no such
+/// interface then. With no `address`, the default, it is announced on every interface.
 ///
 /// A registration that fails, because no DNS-SD responder is running yet say, is logged and
 /// retried under the device's latest name, waiting `retryDelay`'s lower bound at first and
@@ -29,6 +36,8 @@ import Logging
 @OcaDevice
 public func advertiseDNSService(
   serviceType: String,
+  address: (any SocketAddress)? = nil,
+  interfaceName: String? = nil,
   port: UInt16,
   txtRecord: [(String, String)],
   deviceManager: OcaDeviceManager,
@@ -44,13 +53,27 @@ public func advertiseDNSService(
       guard deviceManager.deviceName != registeredName else { continue }
       await registration?.deregister()
       registration = nil
+      registeredName = nil
       var delay = retryDelay.lowerBound
       while registration == nil {
         try Task.checkCancellation()
         // the latest name, which may have changed since the registration began failing
         let name = deviceManager.deviceName
+        let scope = address.map {
+          bonjourAdvertisingScope(for: $0, interfaceName: interfaceName)
+        } ?? .anyInterface
+        guard let interfaceIndex = scope.interfaceIndex else {
+          logger.debug("not advertising \(serviceType) on port \(port): not reachable")
+          break
+        }
         do {
-          registration = try await DNSServiceRegistration(name: name, regType: serviceType, port: port, txtRecord: txtRecord)
+          registration = try await DNSServiceRegistration(
+            interfaceIndex: interfaceIndex,
+            name: name,
+            regType: serviceType,
+            port: port,
+            txtRecord: txtRecord
+          )
           registeredName = name
         } catch {
           logger.warning("could not advertise \(serviceType) on port \(port), retrying: \(error)")
