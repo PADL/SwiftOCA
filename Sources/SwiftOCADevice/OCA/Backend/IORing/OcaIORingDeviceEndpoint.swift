@@ -99,12 +99,21 @@ open class OcaIORingDeviceEndpoint: OcaBonjourRegistrableDeviceEndpoint,
     return "\(address) on \(interfaceName)"
   }
 
-  /// Binds `socket` to `interfaceName`, if there is one, for an IPv4 or IPv6 endpoint. Throws
-  /// `EINVAL` for an empty name or one of `IFNAMSIZ` bytes or more, which the kernel would
-  /// unbind or cut short.
+  /// Binds `socket` to `interfaceName`, if there is one, for an IPv4 or IPv6 endpoint.
   package nonisolated func bindToInterface(_ socket: Socket) throws {
+    try Self.bind(socket, toInterface: interfaceName, family: address.family)
+  }
+
+  /// Binds `socket` of `family` to `interfaceName`, if there is one and `family` is IPv4 or
+  /// IPv6, for an endpoint that binds its socket before it is initialized. Throws `EINVAL` for
+  /// an empty name or one of `IFNAMSIZ` bytes or more, which the kernel would unbind or cut short.
+  package nonisolated static func bind(
+    _ socket: Socket,
+    toInterface interfaceName: String?,
+    family: sa_family_t
+  ) throws {
     guard let interfaceName,
-          address.family == sa_family_t(AF_INET) || address.family == sa_family_t(AF_INET6)
+          family == sa_family_t(AF_INET) || family == sa_family_t(AF_INET6)
     else { return }
     guard !interfaceName.isEmpty, interfaceName.utf8.count < Int(IFNAMSIZ) else {
       throw Errno.invalidArgument

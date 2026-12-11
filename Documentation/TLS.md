@@ -262,7 +262,7 @@ The cookie callback fires *inside* `SSL_do_handshake` on the per-peer engine, so
 
 DTLS-over-UDP has no graceful close. Peers that disconnect ungracefully linger until `idleTimeout` elapses.
 
-The DTLS server binds to `INADDR_ANY` by default — pass an explicit `sockaddr_in` / `sockaddr_in6` to the `address:` initializer to scope to a specific interface.
+The DTLS server binds to `INADDR_ANY` by default — pass an explicit `sockaddr_in` / `sockaddr_in6` to the `address:` initializer to scope it to one address, or `interfaceName:` to serve one network interface on whichever addresses it has (`SO_BINDTODEVICE`; the TLS stream endpoint accepts it too). Initialization fails with `ENODEV` if there is no such interface.
 
 ## Transport abstraction (Linux server)
 
