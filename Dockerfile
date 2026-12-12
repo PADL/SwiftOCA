@@ -1,30 +1,15 @@
-FROM arm64v8/ubuntu:latest AS base
-
-ARG INSTALL_ZSH="true"
-ARG UPGRADE_PACKAGES="false"
-
-# Install needed packages and setup non-root user. Use a separate RUN statement to add your own dependencies.
-ARG USERNAME=vscode
-ARG USER_UID=1000
-ARG USER_GID=$USER_UID
-
-RUN apt-get -q update
-RUN apt-get -q install -y clang libicu-dev build-essential pkg-config curl sudo ca-certificates gnupg
-
-FROM base as swift
-
-RUN curl -fsSL https://archive.swiftlang.xyz/swiftlang_repo.gpg.key | gpg --dearmor -o /usr/share/keyrings/swiftlang_repo.gpg.key
-RUN echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/swiftlang_repo.gpg.key] https://archive.swiftlang.xyz/ubuntu/ jammy main" > /etc/apt/sources.list.d/swiftlang.list
+# Official swift.org image (multi-arch, so the build is native on amd64 and arm64),
+# pinned by the digest of its manifest list. Update the tag and digest together.
+FROM swift:6.4-noble@sha256:2bc2056cd84d930f86b8a292858f7696b0e469e95d06cd74f4a542666dd32222 AS base
 
 ENV DEBIAN_FRONTEND=noninteractive
-ENV DEBCONF_INTERACTIVE_SEEN=true
 
-RUN apt-get update
-RUN apt-get install -y swiftlang
+RUN apt-get -q update && \
+    apt-get -q install -y liburing-dev libavahi-compat-libdnssd-dev libavahi-client-dev libssl-dev && \
+    rm -rf /var/lib/apt/lists/*
 
-FROM swift AS build
+FROM base AS build
 
 COPY . /var/src
 WORKDIR /var/src
 RUN swift build
-
