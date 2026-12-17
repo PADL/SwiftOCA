@@ -65,8 +65,11 @@ public final class Ocp1OpenSSLStreamDeviceEndpoint: OcaIORingDeviceEndpoint,
 
   /// Binds the listening socket eagerly so callers passing port 0 can read
   /// the kernel-assigned port via the inherited `port` property after init.
+  /// `interfaceName` binds an IPv4 or IPv6 socket to that network interface;
+  /// initialization fails if there is no such interface.
   public init(
     address: any SocketAddress,
+    interfaceName: String? = nil,
     credential: Ocp1TLSCredential? = nil,
     clientCertificateTrustRoots: Ocp1TLSTrustRoots? = nil,
     revocation: Ocp1TLSRevocationOptions = .disabled,
@@ -105,11 +108,13 @@ public final class Ocp1OpenSSLStreamDeviceEndpoint: OcaIORingDeviceEndpoint,
     default:
       break
     }
+    try OcaIORingDeviceEndpoint.bind(socket, toInterface: interfaceName, family: address.family)
     try socket.bind(to: address)
     let boundAddress = try socket.localAddress
 
     try await super.init(
       address: boundAddress,
+      interfaceName: interfaceName,
       timeout: timeout,
       device: device,
       logger: logger,
@@ -120,6 +125,7 @@ public final class Ocp1OpenSSLStreamDeviceEndpoint: OcaIORingDeviceEndpoint,
 
   public convenience init(
     port: UInt16,
+    interfaceName: String? = nil,
     credential: Ocp1TLSCredential? = nil,
     clientCertificateTrustRoots: Ocp1TLSTrustRoots? = nil,
     revocation: Ocp1TLSRevocationOptions = .disabled,
@@ -137,6 +143,7 @@ public final class Ocp1OpenSSLStreamDeviceEndpoint: OcaIORingDeviceEndpoint,
     sin.sin_addr.s_addr = UInt32(0).bigEndian // INADDR_ANY
     try await self.init(
       address: sin,
+      interfaceName: interfaceName,
       credential: credential,
       clientCertificateTrustRoots: clientCertificateTrustRoots,
       revocation: revocation,
@@ -151,7 +158,7 @@ public final class Ocp1OpenSSLStreamDeviceEndpoint: OcaIORingDeviceEndpoint,
   }
 
   override public func run() async throws {
-    logger.info("starting \(type(of: self)) (\(controlProtocol)) on \(address._presentationAddress)")
+    logger.info("starting \(type(of: self)) (\(controlProtocol)) on \(listeningDescription)")
     if clientCertificateTrustRoots != nil {
       logger.info("\(type(of: self)) requires client certificates (mTLS)")
     }

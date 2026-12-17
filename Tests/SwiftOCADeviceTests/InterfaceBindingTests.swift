@@ -21,6 +21,10 @@ import Foundation
 import Glibc
 @testable @_spi(SwiftOCAPrivate) import SwiftOCA
 @testable @_spi(SwiftOCAPrivate) import SwiftOCADevice
+#if canImport(COpenSSL) && canImport(IORing)
+import SwiftOCASecure
+import SwiftOCASecureDevice
+#endif
 import SystemPackage
 @preconcurrency import XCTest
 
@@ -180,6 +184,121 @@ final class IORingInterfaceBindingTests: XCTestCase {
     do {
       try await endpoint.run()
       XCTFail("an endpoint bound to a missing interface ran")
+    } catch {
+      XCTAssertEqual(error as? Errno, Errno(rawValue: ENODEV))
+    }
+  }
+}
+#endif
+
+#if canImport(COpenSSL) && canImport(IORing)
+/// The OpenSSL endpoints bind their socket when they are initialized, so a missing interface
+/// fails initialization rather than running.
+final class OpenSSLInterfaceBindingTests: XCTestCase {
+  private static let testIdentity = OcaPreSharedKeyIdentityHint
+  private static let testKey = Data(repeating: 0x42, count: 32)
+
+  private func makeDevice() async throws -> OcaDevice {
+    let device = OcaDevice()
+    try await device.initializeDefaultObjects()
+    try await device.securityManager.loadPreSharedKey(
+      identity: Self.testIdentity,
+      key: Self.testKey
+    )
+    return device
+  }
+
+  private func wildcardSocketAddress() -> sockaddr_in {
+    var addr = sockaddr_in()
+    addr.sin_family = sa_family_t(AF_INET)
+    addr.sin_addr.s_addr = INADDR_ANY
+    return addr
+  }
+
+  private func makeStreamEndpoint(
+    interfaceName: String
+  ) async throws -> Ocp1OpenSSLStreamDeviceEndpoint {
+    try await Ocp1OpenSSLStreamDeviceEndpoint(
+      address: wildcardSocketAddress(),
+      interfaceName: interfaceName,
+      device: makeDevice()
+    )
+  }
+
+  private func makeDatagramEndpoint(
+    interfaceName: String
+  ) async throws -> Ocp1OpenSSLDTLSDeviceEndpoint {
+    try await Ocp1OpenSSLDTLSDeviceEndpoint(
+      address: wildcardSocketAddress(),
+      interfaceName: interfaceName,
+      device: makeDevice()
+    )
+  }
+
+  /// The interface the endpoint's socket is bound to, read with SO_BINDTODEVICE.
+  private func boundInterface(_ endpoint: OcaIORingDeviceEndpoint) async throws -> String {
+    let boundSocket = await endpoint.socket
+    let socket = try XCTUnwrap(boundSocket)
+    // IFNAMSIZ bytes, as getsockopt(SO_BINDTODEVICE) refuses a shorter buffer
+    var name: (UInt64, UInt64) = (0, 0)
+    try withUnsafePointer(to: &name) {
+      try socket.getOpaqueOption(option: SO_BINDTODEVICE, value: $0)
+    }
+    let bytes = withUnsafeBytes(of: name) { Array($0.prefix { $0 != 0 }) }
+    return String(decoding: bytes, as: UTF8.self)
+  }
+
+  func testStreamEndpointBoundToLoopbackAcceptsLoopbackConnections() async throws {
+    let endpoint = try await makeStreamEndpoint(interfaceName: "lo")
+    let task = Task { try await endpoint.run() }
+    defer { task.cancel() }
+    XCTAssertEqual(endpoint.interfaceName, "lo")
+    XCTAssertTrue(endpoint.description.contains(" on lo"), endpoint.description)
+    let bound = try await boundInterface(endpoint)
+    XCTAssertEqual(bound, "lo")
+    let connection = try await Ocp1OpenSSLConnection(
+      host: "127.0.0.1",
+      port: endpoint.port,
+      credential: .preSharedKey(identity: Self.testIdentity, key: Self.testKey),
+      options: OcaConnectionOptions(flags: .refreshDeviceTreeOnConnection)
+    )
+    try await connection.connect()
+    let connected = await connection.isConnected
+    XCTAssertTrue(connected, "TLS connection over loopback did not establish")
+    try? await connection.disconnect()
+  }
+
+  func testStreamEndpointFailsWithoutTheInterface() async throws {
+    do {
+      _ = try await makeStreamEndpoint(interfaceName: "nosuchif0")
+      XCTFail("an endpoint bound to a missing interface was initialized")
+    } catch {
+      XCTAssertEqual(error as? Errno, Errno(rawValue: ENODEV))
+    }
+  }
+
+  func testStreamEndpointRefusesAnEmptyOrOverlongInterfaceName() async throws {
+    for name in ["", String(repeating: "x", count: Int(IFNAMSIZ))] {
+      do {
+        _ = try await makeStreamEndpoint(interfaceName: name)
+        XCTFail("an endpoint bound to \"\(name)\" was initialized")
+      } catch {
+        XCTAssertEqual(error as? Errno, .invalidArgument, name)
+      }
+    }
+  }
+
+  func testDatagramEndpointSocketIsBoundToTheInterface() async throws {
+    let endpoint = try await makeDatagramEndpoint(interfaceName: "lo")
+    XCTAssertEqual(endpoint.interfaceName, "lo")
+    let bound = try await boundInterface(endpoint)
+    XCTAssertEqual(bound, "lo")
+  }
+
+  func testDatagramEndpointFailsWithoutTheInterface() async throws {
+    do {
+      _ = try await makeDatagramEndpoint(interfaceName: "nosuchif0")
+      XCTFail("an endpoint bound to a missing interface was initialized")
     } catch {
       XCTAssertEqual(error as? Errno, Errno(rawValue: ENODEV))
     }
