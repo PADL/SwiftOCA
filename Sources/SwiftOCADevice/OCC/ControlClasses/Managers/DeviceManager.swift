@@ -230,6 +230,17 @@ open class OcaDeviceManager: OcaManager {
     throw Ocp1Error.status(.notImplemented)
   }
 
+  /// A Device Reset message: returns the device to its state after power-up and deletes its
+  /// initialization data. It is for the implementation to check `key`, and that `controller`
+  /// is at the address, against those last given to `setResetKey(key:address:)`.
+  open func reset(
+    key: Data,
+    from controller: any OcaController
+  ) async throws {
+    // must be implemented by subclass
+    throw Ocp1Error.status(.notImplemented)
+  }
+
   #if NonEmbeddedBuild
   open func applyPatch(
     datasetONo: OcaONo,

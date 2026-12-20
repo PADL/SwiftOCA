@@ -74,9 +74,11 @@ final class Ocp2LoopbackTests: XCTestCase {
     XCTAssertEqual(updated.y, 1)
   }
 
-  private func makeHarness() async throws -> Harness {
+  private func makeHarness(
+    deviceManager: (@OcaDevice (OcaDevice) async throws -> SwiftOCADevice.OcaDeviceManager)? = nil
+  ) async throws -> Harness {
     let device = OcaDevice()
-    try await device.initializeDefaultObjects()
+    try await device.initializeDefaultObjects(deviceManager: deviceManager?(device))
     let endpoint = try await OcaLocalDeviceEndpoint(device: device, controlProtocol: .ocp2)
     let endpointTask = Task { do { try await endpoint.run() } catch {} }
     let connection = await OcaLocalConnection(
@@ -97,6 +99,50 @@ final class Ocp2LoopbackTests: XCTestCase {
       try? await Task.sleep(for: .milliseconds(25))
     }
     return await condition()
+  }
+
+  private final class ResettableDeviceManager: SwiftOCADevice.OcaDeviceManager {
+    var resetKey: Data?
+    var resetCount = 0
+
+    override func setResetKey(key: Data, address: OcaNetworkAddress) async throws {
+      resetKey = key
+    }
+
+    override func reset(key: Data, from controller: any OcaController) async throws {
+      guard key == resetKey else { throw Ocp1Error.status(.permissionDenied) }
+      resetCount += 1
+    }
+  }
+
+  /// A Device Reset message reaches the device manager, and one it refuses, which has no
+  /// response to say so, does not end the session.
+  func testDeviceResetReachesTheDeviceManager() async throws {
+    let harness = try await makeHarness {
+      try await ResettableDeviceManager(deviceDelegate: $0)
+    }
+    defer { Task { await harness.tearDown() } }
+    let deviceManager = await harness.device.deviceManager
+    let manager = try XCTUnwrap(deviceManager as? ResettableDeviceManager)
+
+    func reset(_ key: Data) async throws {
+      try await harness.connection.sendMessagePduData(
+        Ocp2Message.encodePdu([Ocp2DeviceReset(resetKey: key)], type: .ocaCmd)
+      )
+      // answered in order, so the reset has been handled once this is
+      _ = try await harness.connection.deviceManager.getClassIdentification()
+    }
+
+    try await harness.connection.deviceManager.setResetKey(
+      key: (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16),
+      address: OcaNetworkAddress()
+    )
+    try await reset(Data(repeating: 0, count: 16))
+    var resetCount = await manager.resetCount
+    XCTAssertEqual(resetCount, 0)
+    try await reset(Data(1...16))
+    resetCount = await manager.resetCount
+    XCTAssertEqual(resetCount, 1)
   }
 
   func testConnectsAndReadsManagers() async throws {
