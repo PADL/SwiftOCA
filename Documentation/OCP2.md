@@ -38,7 +38,7 @@ and, for WebSocket, the `path` TXT record.
 Transports in this release: TCP, UDP, WebSocket, and the in-process local loopback.
 TLS-PSK (`_ocajsonsec._tcp`) is not yet wired up; the `DeviceReset` PDU is
 passed to `OcaDeviceManager.reset(key:from:)`, which a device that supports being reset
-overrides, with `setResetKey(key:address:)`.
+overrides, with `setResetKey(key:address:from:)`.
 
 UDP is a Control Session Transport Type in its own right (AES70-4 10.4.3), served
 by passing `controlProtocol: .ocp2` to a datagram endpoint and advertised as
