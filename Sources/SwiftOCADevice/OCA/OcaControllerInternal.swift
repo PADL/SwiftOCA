@@ -167,8 +167,14 @@ package extension OcaControllerInternal {
       heartbeatTime = clamped(.seconds(keepAlive.heartBeatTime))
     case let keepAlive as Ocp1KeepAlive2:
       heartbeatTime = clamped(.milliseconds(keepAlive.heartBeatTime))
-    case is Ocp2DeviceReset:
-      endpoint.logger.info("device reset requested by \(controller); not supported")
+    case let reset as Ocp2DeviceReset:
+      // AES70-4 defines no response
+      do {
+        try await endpoint.device.deviceManager.reset(key: reset.resetKey, from: controller)
+        endpoint.logger.notice("device reset requested by \(controller)")
+      } catch {
+        endpoint.logger.warning("device reset requested by \(controller) refused: \(error)")
+      }
     default:
       endpoint.logger.info("received unknown message \(message)")
       throw Ocp1Error.invalidMessageType

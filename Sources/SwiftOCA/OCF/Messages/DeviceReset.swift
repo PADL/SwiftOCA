@@ -22,7 +22,7 @@ import Foundation
 
 /// AES70-4 6.3.8: a Device Reset request carrying the 16-byte key set with
 /// `OcaDeviceManager.SetResetKey`. OCP.2 only; carried as a `.ocaCmd` PDU in the
-/// message model. Neither side acts on it yet.
+/// message model. A device passes it to its `OcaDeviceManager`.
 public struct Ocp2DeviceReset: Ocp1Message, Sendable {
   /// OCP.2 only: there is no OCP.1 encoding, and framing one as OCP.1 is a
   /// programming error.
