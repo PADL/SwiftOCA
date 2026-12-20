@@ -105,7 +105,11 @@ final class Ocp2LoopbackTests: XCTestCase {
     var resetKey: Data?
     var resetCount = 0
 
-    override func setResetKey(key: Data, address: OcaNetworkAddress) async throws {
+    override func setResetKey(
+      key: Data,
+      address: OcaNetworkAddress,
+      from controller: any OcaController
+    ) async throws {
       resetKey = key
     }
 

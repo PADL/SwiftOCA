@@ -206,7 +206,11 @@ open class OcaDeviceManager: OcaManager {
   {
     let parameters: SwiftOCA.OcaDeviceManager.SetResetKeyParameters = try decodeCommand(command)
     try await ensureWritable(by: controller, command: command)
-    try await setResetKey(key: Data(parameters.keyBytes), address: parameters.address)
+    try await setResetKey(
+      key: Data(parameters.keyBytes),
+      address: parameters.address,
+      from: controller
+    )
     return Ocp1Response()
   }
 
@@ -222,9 +226,12 @@ open class OcaDeviceManager: OcaManager {
   }
   #endif
 
+  /// Sets the key a Device Reset message has to carry, and the address it has to come from,
+  /// empty for any. It is for the implementation to check that `controller` may do so.
   open func setResetKey(
     key: Data,
-    address: OcaNetworkAddress
+    address: OcaNetworkAddress,
+    from controller: any OcaController
   ) async throws {
     // must be implemented by subclass
     throw Ocp1Error.status(.notImplemented)
@@ -232,7 +239,7 @@ open class OcaDeviceManager: OcaManager {
 
   /// A Device Reset message: returns the device to its state after power-up and deletes its
   /// initialization data. It is for the implementation to check `key`, and that `controller`
-  /// is at the address, against those last given to `setResetKey(key:address:)`.
+  /// is at the address, against those last given to `setResetKey(key:address:from:)`.
   open func reset(
     key: Data,
     from controller: any OcaController
