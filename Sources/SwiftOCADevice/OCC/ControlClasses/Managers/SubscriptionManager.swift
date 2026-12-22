@@ -45,6 +45,8 @@ public class OcaSubscriptionManager: OcaManager {
   public var state: OcaSubscriptionManagerState = .normal
 
   private var objectsChangedWhilstNotificationsDisabled = Set<OcaONo>()
+  /// The controllers that have disabled notifications since they were last enabled.
+  private var notificationsDisabledControllers = Set<OcaController.ID>()
 
   /// A controller and its subscriptions to the events of one object, for as long as an
   /// event is being sent to it.
@@ -166,11 +168,18 @@ public class OcaSubscriptionManager: OcaManager {
     }
   }
 
-  /// Drops every subscription the controller holds, as when its connection has gone.
+  /// Drops every subscription the controller holds, as when its connection has gone, and
+  /// enables notifications again if it was the last that had disabled them (AES70-2).
   public func removeSubscriptions(of controller: any OcaController) {
     let id = ObjectIdentifier(controller)
     for emitterONo in subscribers.keys where subscribers[emitterONo]?[id] != nil {
       remove(id, from: emitterONo)
+    }
+    // a task of its own, as the caller's may be cancelled and the other controllers must be told
+    Task {
+      guard notificationsDisabledControllers.remove(id) != nil,
+            notificationsDisabledControllers.isEmpty else { return }
+      try? await reEnableNotifications()
     }
   }
 
@@ -318,6 +327,7 @@ public class OcaSubscriptionManager: OcaManager {
   @OcaDeviceMethod(SwiftOCA.OcaSubscriptionManager.Methods.disableNotifications, access: .write)
   private func disableNotifications(from controller: any OcaController) async throws {
     state = .eventsDisabled
+    notificationsDisabledControllers.insert(controller.id)
     let event = OcaEvent(
       emitterONo: objectNumber,
       eventID: SwiftOCA.OcaSubscriptionManager.NotificationsDisabledEventID
@@ -493,6 +503,10 @@ public class OcaSubscriptionManager: OcaManager {
 
   @OcaDeviceMethod(SwiftOCA.OcaSubscriptionManager.Methods.reEnableNotifications, access: .write)
   private func reEnableNotifications(from controller: any OcaController) async throws {
+    try await reEnableNotifications()
+  }
+
+  private func reEnableNotifications() async throws {
     let event = OcaEvent(
       emitterONo: objectNumber,
       eventID: SwiftOCA.OcaSubscriptionManager.SynchronizeStateEventID
@@ -504,6 +518,7 @@ public class OcaSubscriptionManager: OcaManager {
     // notifications must be back on before SynchronizeState is emitted: while they are
     // off the event saying what changed is itself queued as another change, not sent
     state = .normal
+    notificationsDisabledControllers.removeAll()
     try await deviceDelegate?.notifySubscribers(event, eventData: parameters)
   }
 
