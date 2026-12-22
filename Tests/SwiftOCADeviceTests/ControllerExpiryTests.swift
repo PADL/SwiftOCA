@@ -20,7 +20,7 @@ import FoundationEssentials
 import Foundation
 #endif
 @testable import SwiftOCADevice
-@_spi(SwiftOCAPrivate) import SwiftOCA
+@testable @_spi(SwiftOCAPrivate) import SwiftOCA
 import Synchronization
 import XCTest
 
@@ -30,6 +30,20 @@ private actor ForeignController: OcaController {
   nonisolated let flags: OcaControllerFlags = [.supportsLocking]
 
   func sendMessages(_ messages: [Ocp1Message], type messageType: OcaMessageType) async throws {}
+}
+
+/// Records the objects that SynchronizeState told it had changed.
+private actor SynchronizedController: OcaController {
+  nonisolated let flags: OcaControllerFlags = []
+  private(set) var changed = [[OcaONo]]()
+
+  func sendMessages(_ messages: [Ocp1Message], type messageType: OcaMessageType) async throws {
+    for case let message as Ocp1Notification2 in messages
+      where message.event.eventID == SwiftOCA.OcaSubscriptionManager.SynchronizeStateEventID
+    {
+      changed.append(try Ocp1Decoder().decode(OcaObjectListEventData.self, from: message.data).objectList)
+    }
+  }
 }
 
 private final class ExpiryDelegate: OcaDeviceEventDelegate {
@@ -92,5 +106,59 @@ final class ControllerExpiryTests: XCTestCase {
     XCTAssertFalse(delegate.hasExpired(staying))
     let other: String = try await dataset.resolveIOSessionHandle(kept, controller: staying)
     XCTAssertEqual(other, "session")
+  }
+
+  /// Notifications are disabled for every controller, so one that goes without enabling them
+  /// again must not leave the others without them.
+  func testNotificationsAreEnabledAgainWhenTheControllerThatDisabledThemExpires() async throws {
+    let device = OcaDevice()
+    try await device.initializeDefaultObjects()
+    let object = try await SwiftOCADevice.OcaWorker(
+      objectNumber: 10000, role: "Changed", deviceDelegate: device
+    )
+    let subscriptionManager = await device.subscriptionManager
+    let manager = try XCTUnwrap(subscriptionManager)
+    let leaving = ForeignController()
+    let staying = SynchronizedController()
+    try await manager.addSubscription(.subscription2(OcaSubscription2(
+      event: OcaEvent(
+        emitterONo: manager.objectNumber,
+        eventID: SwiftOCA.OcaSubscriptionManager.SynchronizeStateEventID
+      ),
+      notificationDeliveryMode: .normal,
+      destinationInformation: OcaNetworkAddress()
+    )), for: staying)
+
+    let disable = Ocp1Command(
+      handle: 1, targetONo: manager.objectNumber, methodID: OcaMethodID("3.3")
+    )
+    _ = try await manager.handleCommand(disable, from: leaving)
+    try await device.notifySubscribers(
+      OcaEvent(emitterONo: object.objectNumber, eventID: OcaEventID(defLevel: 1, eventIndex: 1)),
+      parameters: Data()
+    )
+
+    // they stay disabled if one goes that had not disabled them, or was not alone in it
+    let another = ForeignController()
+    _ = try await manager.handleCommand(disable, from: another)
+    await device.expire(controller: ForeignController())
+    await device.expire(controller: another)
+    try await Task.sleep(for: .milliseconds(50))
+    let state = await manager.state
+    XCTAssertEqual(state, .eventsDisabled)
+
+    // as an endpoint does, from the controller's own task when that is cancelled
+    let task = Task {
+      withUnsafeCurrentTask { $0?.cancel() }
+      await device.expire(controller: leaving)
+    }
+    await task.value
+    let synchronized = await eventually { await !staying.changed.isEmpty }
+    XCTAssertTrue(synchronized, "notifications were not enabled again")
+    let changed = await staying.changed
+    XCTAssertEqual(changed.count, 1)
+    XCTAssertEqual(changed.first?.contains(object.objectNumber), true)
+    let finalState = await manager.state
+    XCTAssertEqual(finalState, .normal)
   }
 }
