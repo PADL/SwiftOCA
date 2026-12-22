@@ -34,10 +34,8 @@ import Android
   private static func withSocket(_ body: (CFSocket, CInt) throws -> ()) throws {
     var fds: [CInt] = [-1, -1]
     try #require(socketpair(AF_UNIX, SwiftOCA.SOCK_STREAM, 0, &fds) == 0)
-    defer {
-      close(fds[0])
-      close(fds[1])
-    }
+    defer { close(fds[1]) }
+    // invalidating the CFSocket closes fds[0]: a second close could hit another test's descriptor
     let socket = try #require(CFSocketCreateWithNative(nil, fds[0], 0, nil, nil))
     defer { CFSocketInvalidate(socket) }
     try body(socket, fds[0])
