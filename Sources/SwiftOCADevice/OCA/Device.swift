@@ -477,12 +477,15 @@ public actor OcaDevice {
 
     guard let subscriptionManager else { return }
 
-    switch await subscriptionManager.state {
+    let state = await subscriptionManager.state
+    switch state {
     case .eventsDisabled:
       await subscriptionManager
         .enqueueObjectChangedWhilstNotificationsDisabled(event.emitterONo)
+      fallthrough
     case .normal:
       var subscribers = await subscriptionManager.subscribers(to: event.emitterONo)
+      if state != .normal { subscribers.removeAll { !$0.controller.flags.contains(.isInternal) } }
       guard !subscribers.isEmpty else { return }
       let logger = logger
       if coalescingScopes > 0 || isSendingPendingNotifications {

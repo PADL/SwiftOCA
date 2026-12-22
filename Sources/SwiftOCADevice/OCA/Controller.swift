@@ -27,6 +27,9 @@ public struct OcaControllerFlags: OptionSet, Sendable {
   /// Set by TLS-wrapping controllers.
   public static let hasTransportLayerSecurity = Self(rawValue: 1 << 1)
   public static let isLocal = Self(rawValue: 1 << 2)
+  /// Part of the device itself, such as its bridge to another protocol: it is still notified
+  /// while a controller has the device's notifications disabled.
+  public static let isInternal = Self(rawValue: 1 << 3)
 }
 
 public protocol OcaController: AnyObject, Sendable {

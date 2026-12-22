@@ -28,9 +28,13 @@ private struct ScopeFailure: Error {}
 
 /// Records each call to send it messages: the emitters of the notifications in it.
 private actor RecordingController: OcaControllerLightweightNotifying {
-  nonisolated let flags: OcaControllerFlags = []
+  nonisolated let flags: OcaControllerFlags
   private(set) var sends = [[OcaONo]]()
   private(set) var lightweightSends = [OcaONo]()
+
+  init(flags: OcaControllerFlags = []) {
+    self.flags = flags
+  }
 
   private func emitter(for message: Ocp1Message) -> OcaONo {
     (message as? Ocp1Notification2)?.event.emitterONo ?? OcaInvalidONo
@@ -129,6 +133,31 @@ final class NotificationScopeTests: XCTestCase {
 
     let sends = await controller.sends
     XCTAssertEqual(sends, [[8011], [8012]])
+  }
+
+  /// Disabling notifications silences every controller but one that is part of the device.
+  func testOnlyAnInternalControllerIsNotifiedWhileNotificationsAreDisabled() async throws {
+    let remote = RecordingController()
+    let bridge = RecordingController(flags: .isInternal)
+    let device = try await makeDevice(subscribing: remote, to: [8015])
+    let subscriptionManager = await device.subscriptionManager
+    let manager = try XCTUnwrap(subscriptionManager)
+    try await manager.addSubscription(subscription(to: 8015), for: bridge)
+
+    await { @OcaDevice in manager.state = .eventsDisabled }()
+    try await device.notifySubscribers(event(8015), parameters: Data())
+    try await device.withCoalescedNotifications {
+      try await device.notifySubscribers(event(8015), parameters: Data())
+    }
+    var sends = await remote.sends
+    XCTAssertEqual(sends, [])
+    sends = await bridge.sends
+    XCTAssertEqual(sends, [[8015], [8015]])
+
+    await { @OcaDevice in manager.state = .normal }()
+    try await device.notifySubscribers(event(8015), parameters: Data())
+    sends = await remote.sends
+    XCTAssertEqual(sends, [[8015]])
   }
 
   func testEachControllerIsSentWhatItSubscribedToInTheOrderItWasRaised() async throws {
