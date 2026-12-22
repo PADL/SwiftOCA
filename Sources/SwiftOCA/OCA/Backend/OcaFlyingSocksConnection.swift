@@ -315,7 +315,8 @@ public class OcaFlyingSocksConnection: OcaConnection, OcaMutableSocketAddressCon
   }
 
   deinit {
-    try? _asyncSocket?.close()
+    // deinit cannot await AsyncSocket.close()
+    try? _asyncSocket?.socket.close()
   }
 
   override public var localAddress: Data? {

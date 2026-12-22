@@ -114,7 +114,8 @@ package actor OcaFlyingSocksStreamController: OcaControllerInternal, CustomStrin
   deinit {
     keepAliveTask?.cancel()
     _messages.finish()
-    try? socket.close()
+    // deinit cannot await AsyncSocket.close(); close() has already woken any pending read
+    try? socket.socket.close()
   }
 
   package nonisolated var identifier: String {

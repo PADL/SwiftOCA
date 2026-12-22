@@ -97,7 +97,7 @@ public actor OcaSQLiteDatasetStorageProvider: OcaDatasetStorageProvider {
 
   private func allocateONo() throws -> OcaONo {
     let existingONos = try Set(
-      db.prepare(datasets.select(colDatasetONo)).map { OcaONo($0[colDatasetONo]) }
+      db.prepareRowIterator(datasets.select(colDatasetONo)).map { OcaONo($0[colDatasetONo]) }
     )
 
     for oNo in validDatasetONos {
@@ -157,7 +157,7 @@ public actor OcaSQLiteDatasetStorageProvider: OcaDatasetStorageProvider {
       datasets.select(rowInfoColumns)
     }
 
-    let rows = try Array(db.prepare(query)).map(extractRowInfo)
+    let rows = try db.prepareRowIterator(query).map(extractRowInfo)
     var results = [OcaDataset]()
     for info in rows {
       try await results.append(makeDataset(from: info))
@@ -193,9 +193,9 @@ public actor OcaSQLiteDatasetStorageProvider: OcaDatasetStorageProvider {
       query = query.filter(colTargetONo == Int64(targetONo) || colTargetONo == nil)
     }
 
-    let rows = try Array(db.prepare(query))
-      .filter { nameComparisonType.compare($0[colName], name) }
-      .map(extractRowInfo)
+    let rows = try db.prepareRowIterator(query).compactMap {
+      nameComparisonType.compare($0[colName], name) ? extractRowInfo($0) : nil
+    }
 
     var results = [OcaDataset]()
     for info in rows {
