@@ -19,6 +19,8 @@ import Foundation
 import XCTest
 
 final class SessionDescriptionTests: XCTestCase {
+  private typealias SessionDescription = MediaStreamSDP.SessionDescription
+
   private let text = "v=0\r\no=- 1 1 IN IP4 10.0.0.1\r\ns=A = m=1\r\nt=0 0\r\na=group:DUP p s\r\n"
     + "m=audio 5004 RTP/AVP 97\r\nc=IN IP4 239.1.1.1/32\r\na=x-unknown\r\na=mid:p\r\n"
     + "m=audio 5006/2 RTP/AVP 97\r\nc=IN IP4 239.1.1.2\r\na=mid:s\r\n"
