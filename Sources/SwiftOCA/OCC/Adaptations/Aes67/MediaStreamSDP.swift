@@ -165,8 +165,10 @@ public extension MediaStreamSDP {
   /// The session section followed by each media section, one description per stream, so
   /// a multistream description such as an ST 2022-7 pair can be read a stream at a time.
   static func streams(in sdpString: OcaSDPString) -> [OcaSDPString] {
-    let (session, media) = sections(for: sdpString)
-    return media.map { (session + $0).joined(separator: "\r\n") + "\r\n" }
+    let description = SessionDescription(sdpString: sdpString)
+    return description.media.map {
+      SessionDescription(session: description.session, media: [$0]).sdpString
+    }
   }
 
   /// AES70-21 §10.2.4 media description selection: the session section with the one media
@@ -179,7 +181,8 @@ public extension MediaStreamSDP {
     mediaIDType: Aes67MediaIDType,
     mediaID: OcaString
   ) throws -> OcaSDPString {
-    let (session, media) = sections(for: sdpString)
+    let description = SessionDescription(sdpString: sdpString)
+    let (session, media) = (description.session, description.media)
     guard !media.isEmpty else { throw Ocp1Error.status(.badFormat) }
     let index: Int
     if mediaIDType == .none {
@@ -194,7 +197,7 @@ public extension MediaStreamSDP {
       guard wanted != nil, found.count == 1 else { throw Ocp1Error.status(.parameterError) }
       index = found[0]
     }
-    return (session + media[index]).joined(separator: "\r\n") + "\r\n"
+    return SessionDescription(session: session, media: [media[index]]).sdpString
   }
 
   /// The identifier of `type` that the media section at `index` (from zero) of a description
@@ -205,26 +208,26 @@ public extension MediaStreamSDP {
     ofStreamAt index: Int,
     in sdpString: OcaSDPString
   ) -> OcaString? {
-    let (session, media) = sections(for: sdpString)
-    guard media.indices.contains(index) else { return nil }
-    return identifier(type, for: media[index], at: index, session: session)
+    let description = SessionDescription(sdpString: sdpString)
+    guard description.media.indices.contains(index) else { return nil }
+    return identifier(type, for: description.media[index], at: index, session: description.session)
   }
 
   private static func identifier(
     _ type: Aes67MediaIDType,
-    for section: [Substring],
+    for section: SessionDescription.Section,
     at index: Int,
-    session: [Substring]
+    session: SessionDescription.Section
   ) -> OcaString? {
     switch type {
     case .ordinal: String(index + 1)
-    case .label: attribute("label", in: section)
-    case .mid: attribute("mid", in: section)
-    case .portNo: port(for: section).map(String.init)
+    case .label: section.attribute("label")
+    case .mid: section.attribute("mid")
+    case .portNo: section.port.map(String.init)
     case .transportAddress4:
       // the media section's connection line, else the session's (RFC 4566 §5.7)
-      ip4Address(in: section.contains { $0.hasPrefix("c=") } ? section : session).flatMap { address in
-        port(for: section).map { "\(address):\($0)" }
+      (section.value("c") == nil ? session : section).ip4Connection.flatMap { connection in
+        section.port.map { "\(connection.address):\($0)" }
       }
     case .none, .transportAddress6: nil
     }
@@ -242,43 +245,6 @@ public extension MediaStreamSDP {
     default:
       return mediaID
     }
-  }
-
-  /// The value of a section's first `a=<name>:<value>` attribute.
-  private static func attribute(_ name: String, in section: [Substring]) -> OcaString? {
-    let prefix = "a=\(name):"
-    return section.first { $0.hasPrefix(prefix) }.map { String($0.dropFirst(prefix.count)) }
-  }
-
-  /// A media section's `m=` port: `m=<media> <port>[/<count>] <proto> <fmt>`.
-  private static func port(for section: [Substring]) -> UInt16? {
-    let fields = section.first?.dropFirst(2).split(separator: " ") ?? []
-    return fields.count > 1 ? fields[1].split(separator: "/").first.flatMap { UInt16($0) } : nil
-  }
-
-  /// The address of a section's `c=IN IP4 <address>[/<ttl>]` line.
-  private static func ip4Address(in section: [Substring]) -> OcaString? {
-    guard let line = section.first(where: { $0.hasPrefix("c=") }) else { return nil }
-    let fields = line.dropFirst(2).split(separator: " ")
-    guard fields.count >= 3, fields[1] == "IP4" else { return nil }
-    return fields[2].split(separator: "/").first.map(String.init)
-  }
-
-  private static func sections(
-    for sdpString: OcaSDPString
-  ) -> (session: [Substring], media: [[Substring]]) {
-    var session = [Substring]()
-    var media = [[Substring]]()
-    for line in sdpString.split(whereSeparator: \.isNewline) {
-      if line.hasPrefix("m=") {
-        media.append([line])
-      } else if media.isEmpty {
-        session.append(line)
-      } else {
-        media[media.count - 1].append(line)
-      }
-    }
-    return (session, media)
   }
 }
 
