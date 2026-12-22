@@ -66,6 +66,43 @@ final class FileDatasetStorageProviderTests: XCTestCase {
     }.value
   }
 
+  /// Characters a URL percent-encodes must reach the file system as they are.
+  func testNamesAndBasePathWithSpaces() async throws {
+    let device = OcaDevice()
+    try await device.initializeDefaultObjects()
+    let provider = try OcaFileDatasetStorageProvider(
+      basePath: basePath.appendingPathComponent("data sets"),
+      deviceDelegate: device
+    )
+    await device.setDatasetStorageProvider(provider)
+
+    let contents = OcaLongBlob(Data("{\"key\":\"value\"}".utf8))
+    let oNo = try await provider.construct(
+      classID: SwiftOCADevice.OcaDataset.classID,
+      targetONo: OcaRootBlockONo,
+      datasetONo: nil,
+      name: "Station ident 100%",
+      type: OcaParamDatasetMimeType,
+      maxSize: .max,
+      initialContents: contents,
+      controller: nil
+    )
+
+    let files = try FileManager.default
+      .contentsOfDirectory(atPath: basePath.path(percentEncoded: false) + "/data sets")
+    XCTAssertEqual(files.count, 1)
+    XCTAssertTrue(files[0].hasSuffix("$Station ident 100%.param.json.gz"), files[0])
+
+    let dataset = try await provider.resolve(targetONo: OcaRootBlockONo, datasetONo: oNo)
+    let (size, handle) = try await dataset.openRead(lockState: .noLock, controller: nil)
+    XCTAssertEqual(size, OcaUint64(contents.count))
+    try await dataset.close(handle: handle, from: nil)
+
+    try await provider.delete(targetONo: OcaRootBlockONo, datasetONo: oNo)
+    let remaining = try await provider.getDatasetObjects(targetONo: nil)
+    XCTAssertEqual(remaining.count, 0)
+  }
+
   func testResolveWithNilTarget() async throws {
     let device = OcaDevice()
     try await device.initializeDefaultObjects()

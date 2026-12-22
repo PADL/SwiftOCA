@@ -64,7 +64,7 @@ public actor OcaFileDatasetStorageProvider: OcaDatasetStorageProvider {
     self.maxTotalSize = maxTotalSize
     self.deviceDelegate = deviceDelegate
 
-    if !fileManager.fileExists(atPath: basePath.path()) {
+    if !fileManager.fileExists(atPath: basePath.path(percentEncoded: false)) {
       try fileManager.createDirectory(at: basePath, withIntermediateDirectories: true)
     }
   }

@@ -146,7 +146,7 @@ struct OcaFileDatasetDirEntry: Hashable, CustomStringConvertible {
     get throws {
       guard let absolutePath = try? url.resourceValues(forKeys: [.canonicalPathKey]).canonicalPath
       else {
-        return try url.path()
+        return try url.path(percentEncoded: false)
       }
       return absolutePath
     }
@@ -154,7 +154,7 @@ struct OcaFileDatasetDirEntry: Hashable, CustomStringConvertible {
 
   var attributes: [FileAttributeKey: Any] {
     get throws {
-      try FileManager.default.attributesOfItem(atPath: url.path())
+      try FileManager.default.attributesOfItem(atPath: url.path(percentEncoded: false))
     }
   }
 
