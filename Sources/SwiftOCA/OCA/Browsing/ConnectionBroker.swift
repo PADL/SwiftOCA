@@ -303,6 +303,7 @@ public actor OcaConnectionBroker {
       #else
       throw Ocp1Error.serviceBrowsingUnavailable
       #endif
+      let options = broker._connectionOptions
       browserMonitor = Task { @Sendable [weak broker, browser] in
         do {
           try await browser.start()
@@ -314,7 +315,7 @@ public actor OcaConnectionBroker {
           // resolved before the broker is asked, so that a service slow to answer does not
           // keep the broker alive
           if case let .added(serviceInfo) = $0 {
-            guard (try? await serviceInfo.resolve()) != nil else { return }
+            guard await OcaConnectionBroker._resolve(serviceInfo, options: options) else { return }
           }
           try? await broker?._onBrowseResult($0)
         }
@@ -322,8 +323,8 @@ public actor OcaConnectionBroker {
     }
 
     deinit {
-      try? browser.stop()
       browserMonitor?.cancel()
+      try? browser.stop()
     }
   }
 
@@ -467,8 +468,29 @@ public actor OcaConnectionBroker {
     return true
   }
 
+  /// Resolves a service, trying again for as long as it is advertised: it is only reported
+  /// once, so one given up on would not be seen until browsing was restarted. It waits
+  /// between tries as a connection does to reconnect, but without a limit to them. Returns
+  /// false if cancelled first.
+  static func _resolve(
+    _ serviceInfo: any OcaNetworkAdvertisingServiceInfo,
+    options: OcaConnectionOptions
+  ) async -> Bool {
+    var backoff = options.reconnectPauseInterval
+    var tries = 0
+    while !Task.isCancelled {
+      if (try? await serviceInfo.resolve()) != nil { return !Task.isCancelled }
+      if options.reconnectExponentialBackoffThreshold.contains(tries) { backoff *= 2 }
+      tries += 1
+      try? await Task.sleep(for: backoff)
+    }
+    return false
+  }
+
   /// Hands each browse result to `body` in a task of its own, so that a service slow to
-  /// resolve does not hold up the others. The results for one service keep their order.
+  /// resolve does not hold up the others. The results for one service keep their order, each
+  /// cancelling the task of the last, which it supersedes. When there are no more results
+  /// nothing can say that a service has gone, so any tasks left are cancelled.
   static func _forEachBrowseResult(
     in results: AsyncStream<OcaNetworkAdvertisingServiceBrowserResult>,
     _ body: @escaping @Sendable (OcaNetworkAdvertisingServiceBrowserResult) async -> ()
@@ -476,11 +498,14 @@ public actor OcaConnectionBroker {
     var last = [String: Task<(), Never>]()
     for await result in results {
       let id = result.info.id
-      last[id] = Task { [previous = last[id]] in
+      let previous = last[id]
+      previous?.cancel()
+      last[id] = Task {
         await previous?.value
         await body(result)
       }
     }
+    last.values.forEach { $0.cancel() }
   }
 
   func _onBrowseResult(_ result: OcaNetworkAdvertisingServiceBrowserResult) async throws {

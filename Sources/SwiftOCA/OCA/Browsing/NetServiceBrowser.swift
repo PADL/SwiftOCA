@@ -68,35 +68,56 @@ private final class _NetServiceInfo: OcaNetworkAdvertisingServiceInfo {
     }
   }
 
+  /// As long as a DNS-SD resolve is given elsewhere. The answer comes through the main run
+  /// loop, which an application starting up can keep busy for a second or more.
+  private static let _resolveTimeout: TimeInterval = 5
+
+  @MainActor
+  private final class _ResolverHelper: NSObject, @MainActor NetServiceDelegate {
+    /// `nil` once resumed, as a service can be reported resolved more than once
+    var continuation: CheckedContinuation<(), Error>?
+
+    func resume(with result: Result<(), Error>) {
+      continuation?.resume(with: result)
+      continuation = nil
+    }
+
+    func netServiceDidResolveAddress(_ sender: NetService) {
+      resume(with: .success(()))
+    }
+
+    func netService(_ sender: NetService, didNotResolve errorDict: [String: NSNumber]) {
+      let errorCode = errorDict[NetService.errorCode]!.intValue
+      let errorDomain = errorDict[NetService.errorDomain]!.stringValue
+
+      resume(with: .failure(NSError(domain: errorDomain, code: errorCode)))
+    }
+  }
+
+  /// On the main actor, so that the timeout does not start until its run loop can run.
+  @MainActor
   func resolve() async throws {
-    final class _ResolverHelper: NSObject, NetServiceDelegate {
-      let continuation: CheckedContinuation<(), Error>
+    let resolverHelper = _ResolverHelper()
 
-      init(_ continuation: CheckedContinuation<(), Error>) { self.continuation = continuation }
-
-      func netServiceDidResolveAddress(_ sender: NetService) {
-        continuation.resume(returning: ())
-      }
-
-      func netService(_ sender: NetService, didNotResolve errorDict: [String: NSNumber]) {
-        let errorCode = errorDict[NetService.errorCode]!.intValue
-        let errorDomain = errorDict[NetService.errorDomain]!.stringValue
-
-        continuation.resume(throwing: NSError(domain: errorDomain, code: errorCode))
-      }
+    defer {
+      _netService.stop()
+      _netService.remove(from: RunLoop.main, forMode: .default)
+      _netService.delegate = nil
+      // which the service does not retain
+      withExtendedLifetime(resolverHelper) {}
     }
 
-    var resolverHelper: _ResolverHelper?
-
-    try await withCheckedThrowingContinuation { continuation in
-      resolverHelper = _ResolverHelper(continuation)
-      _netService.delegate = resolverHelper
-      _netService.schedule(in: RunLoop.main, forMode: .default)
-      _netService.resolve(withTimeout: 1)
+    try await withTaskCancellationHandler {
+      try await withCheckedThrowingContinuation { continuation in
+        resolverHelper.continuation = continuation
+        _netService.delegate = resolverHelper
+        _netService.schedule(in: RunLoop.main, forMode: .default)
+        _netService.resolve(withTimeout: Self._resolveTimeout)
+      }
+    } onCancel: {
+      // this runs after the continuation is set, as both are on the main actor
+      Task { @MainActor in resolverHelper.resume(with: .failure(CancellationError())) }
     }
-
-    _netService.remove(from: RunLoop.main, forMode: .default)
-    _netService.delegate = nil
   }
 
   static func == (lhs: _NetServiceInfo, rhs: _NetServiceInfo) -> Bool {
