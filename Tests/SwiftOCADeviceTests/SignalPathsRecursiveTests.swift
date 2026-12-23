@@ -46,6 +46,13 @@ private final class ScriptedBlock: SwiftOCADevice.OcaBlock<SwiftOCADevice.OcaRoo
   }
 }
 
+/// A block of a class version later than the one here.
+private final class NewerBlock: SwiftOCADevice.OcaBlock<SwiftOCADevice.OcaRoot> {
+  override class var classVersion: OcaClassVersionNumber {
+    super.classVersion + 1
+  }
+}
+
 private let getActionObjects = OcaMethodID("3.5")
 private let getActionObjectsRecursive = OcaMethodID("3.6")
 private let getSignalPaths = OcaMethodID("3.9")
@@ -203,6 +210,28 @@ final class SignalPathsRecursiveTests: XCTestCase {
     let cached = try await proxy.$actionObjects._getValue(proxy, flags: [.returnCachedValue])
     XCTAssertEqual(cached, members)
     XCTAssertFalse(cached.isEmpty)
+  }
+
+  func testTheFallbackLooksInABlockOfALaterClassVersion() async throws {
+    try await makeTree()
+    let newer = try await NewerBlock(
+      role: "Newer",
+      deviceDelegate: device,
+      addToRootBlock: false
+    )
+    try await outer.add(actionObject: newer)
+    let mute = try await SwiftOCADevice.OcaMute(
+      role: "Mute",
+      deviceDelegate: device,
+      addToRootBlock: false
+    )
+    try await newer.add(actionObject: mute)
+
+    let members = try await makeProxy().getActionObjectsRecursiveFallback()
+    XCTAssertTrue(members.contains {
+      $0.memberObjectIdentification.oNo == mute.objectNumber
+        && $0.containerObjectNumber == newer.objectNumber
+    })
   }
 
   func testOtherFailuresDoNotFallBack() async throws {

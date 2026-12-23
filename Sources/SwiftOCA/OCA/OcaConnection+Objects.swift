@@ -21,12 +21,12 @@ public extension OcaConnection {
     owner: OcaONo
   ) throws -> T {
     if let object = objects[objectNumber] as? T {
-      if object.objectIdentification.classIdentification == classIdentification {
+      // a proxy has the class version implemented here, not the device's, so compare only IDs
+      let proxyClassID = object.objectIdentification.classIdentification.classID
+      if proxyClassID == classIdentification.classID {
         return object
       }
-      guard classIdentification
-        .isSubclass(of: object.objectIdentification.classIdentification)
-      else {
+      guard classIdentification.classID.isSubclass(of: proxyClassID) else {
         throw Ocp1Error.objectClassIsNotSubclass
       }
     }
