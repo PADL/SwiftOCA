@@ -194,7 +194,7 @@ Sendable {
           memberObjectIdentification: actionObject,
           containerObjectNumber: objectNumber
         ))
-      if actionObject.classIdentification.isSubclass(of: OcaBlock.classIdentification),
+      if actionObject.classIdentification.classID.isSubclass(of: OcaBlock.classID),
          let actionObject: OcaBlock = try await connectionDelegate?
          .resolve(object: actionObject)
       {
