@@ -16,6 +16,7 @@
 
 #if canImport(FlyingFox)
 
+import AsyncAlgorithms
 import AsyncExtensions
 import FlyingFox
 import FlyingSocks
@@ -132,22 +133,44 @@ public final class OcaFlyingFoxDeviceEndpoint: OcaDeviceEndpointPrivate,
     func makeMessages(for client: AsyncStream<WSMessage>) async throws
       -> AsyncStream<WSMessage>
     {
-      AsyncStream<WSMessage> { continuation in
-        let controller = OcaFlyingFoxController(
-          endpoint: endpoint,
-          controlProtocol: controlProtocol,
-          identifier: identifier,
-          inputStream: client,
-          outputStream: continuation
-        )
-
-        let task = Task { @OcaDevice in
-          if let endpoint {
-            await controller.handle(for: endpoint)
-          }
+      let output = AsyncChannel<WSMessage>()
+      let controller = OcaFlyingFoxController(
+        endpoint: endpoint,
+        controlProtocol: controlProtocol,
+        identifier: identifier,
+        inputStream: client,
+        output: output
+      )
+      let task = Task { @OcaDevice in
+        if let endpoint {
+          await controller.handle(for: endpoint)
         }
-        continuation.onTermination = { @Sendable _ in task.cancel() }
       }
+      let outlet = Outlet(output, task: task)
+      return AsyncStream { await outlet.next() }
+    }
+  }
+
+  /// The controller's messages, as the server pulls them. The server lets go of the stream
+  /// once the connection has ended, however it ended. That frees any waiting sender, and
+  /// then lets the controller go.
+  private final class Outlet: Sendable {
+    private let output: AsyncChannel<WSMessage>
+    private let task: Task<(), Never>
+
+    init(_ output: AsyncChannel<WSMessage>, task: Task<(), Never>) {
+      self.output = output
+      self.task = task
+    }
+
+    func next() async -> WSMessage? {
+      var messages = output.makeAsyncIterator()
+      return await messages.next()
+    }
+
+    deinit {
+      output.finish()
+      task.cancel()
     }
   }
 
@@ -221,6 +244,7 @@ public final class OcaFlyingFoxDeviceEndpoint: OcaDeviceEndpointPrivate,
       timeout: timeout.timeInterval,
       logger: OcaFlyingFoxLogger(logger: logger)
     )
+    configuration.webSocketMaxFrameSize = maximumPduSize
     configuration.configureListeningSocket = { [family = storage.ss_family] socket in
       // IPv6 only, as the other endpoints are, so that an IPv4 endpoint can share the port
       if family == sa_family_t(AF_INET6) {
@@ -250,7 +274,10 @@ public final class OcaFlyingFoxDeviceEndpoint: OcaDeviceEndpointPrivate,
         }
         // one handler per upgrade, so the controller knows its peer
         var response = try await WebSocketHTTPHandler
-          .webSocket(Handler(self, controlProtocol: controlProtocol, peer: request.remoteAddress))
+          .webSocket(
+            Handler(self, controlProtocol: controlProtocol, peer: request.remoteAddress),
+            capacity: Self.webSocketCapacity
+          )
           .handleRequest(request)
         // RFC 6455 4.2.2: echo the subprotocol we speak if the client offered it
         if let subprotocol = controlProtocol.webSocketSubprotocol,
@@ -264,6 +291,10 @@ public final class OcaFlyingFoxDeviceEndpoint: OcaDeviceEndpointPrivate,
 
     try await device.add(endpoint: self)
   }
+
+  /// How many of a peer's messages may wait for its controller, and frames for the peer. A
+  /// message can be as large as a PDU, so the rest wait in the peer's socket.
+  private nonisolated static let webSocketCapacity = 1
 
   nonisolated static let webSocketProtocolHeader = HTTPHeader("Sec-WebSocket-Protocol")
   nonisolated static let upgradeHeader = HTTPHeader("Upgrade")

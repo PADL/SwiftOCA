@@ -40,10 +40,9 @@ package actor OcaFlyingFoxController: OcaControllerInternal, CustomStringConvert
   private nonisolated let _connectionPrefix: String
   private nonisolated let _usesTextFrames: Bool
 
-
   private let _messages: AsyncThrowingChannel<OcaMessageList, Error>
   private var receiveMessageTask: Task<(), Never>?
-  private let outputStream: AsyncStream<WSMessage>.Continuation
+  private let output: AsyncChannel<WSMessage>
   package var endpoint: OcaFlyingFoxDeviceEndpoint?
   package nonisolated let identifier: String
   package let controlProtocol: OcaControlProtocol
@@ -57,14 +56,15 @@ package actor OcaFlyingFoxController: OcaControllerInternal, CustomStringConvert
     _messages.eraseToAnyAsyncSequence()
   }
 
+  /// `output` takes a message only when the server has room to write it.
   init(
     endpoint: OcaFlyingFoxDeviceEndpoint?,
     controlProtocol: OcaControlProtocol,
     identifier: String,
     inputStream: AsyncStream<WSMessage>,
-    outputStream: AsyncStream<WSMessage>.Continuation
+    output: AsyncChannel<WSMessage>
   ) {
-    self.outputStream = outputStream
+    self.output = output
     self.endpoint = endpoint
     self.identifier = identifier
     self.controlProtocol = controlProtocol
@@ -90,8 +90,8 @@ package actor OcaFlyingFoxController: OcaControllerInternal, CustomStringConvert
       /// closes with 1011 (UNEXPECTED), a malformed message with 1007 (BAD_DATA).
       /// AES70-4 10.4.3.4.4: on OCP.2 a binary frame closes with 1003, a malformed
       /// message with 1007, an over-long one with 1009.
-      func fail(_ code: WSCloseCode, _ error: Error) {
-        outputStream.yield(.close(code))
+      func fail(_ code: WSCloseCode, _ error: Error) async {
+        await output.send(.close(code))
         messagesChannel.fail(error)
       }
       while true {
@@ -105,14 +105,17 @@ package actor OcaFlyingFoxController: OcaControllerInternal, CustomStringConvert
           messagesChannel.finish()
           return
         } catch Ocp1Error.invalidMessageType {
-          fail(usesTextFrames ? .unsupportedData : .unexpected, Ocp1Error.invalidMessageType)
+          await fail(usesTextFrames ? .unsupportedData : .unexpected, Ocp1Error.invalidMessageType)
           return
         } catch Ocp1Error.invalidPduSize {
           // AES70-3 has no code for an over-long PDU, which cannot be framed: bad data
-          fail(usesTextFrames ? .messageTooBig : .invalidFramePayload, Ocp1Error.invalidPduSize)
+          await fail(
+            usesTextFrames ? .messageTooBig : .invalidFramePayload,
+            Ocp1Error.invalidPduSize
+          )
           return
         } catch Ocp1Error.invalidSyncValue {
-          fail(.invalidFramePayload, Ocp1Error.invalidSyncValue)
+          await fail(.invalidFramePayload, Ocp1Error.invalidSyncValue)
           return
         } catch {
           messagesChannel.fail(error)
@@ -125,7 +128,7 @@ package actor OcaFlyingFoxController: OcaControllerInternal, CustomStringConvert
           )
           await messagesChannel.send(messageList)
         } catch {
-          fail(.invalidFramePayload, error)
+          await fail(.invalidFramePayload, error)
           return
         }
       }
@@ -164,19 +167,18 @@ package actor OcaFlyingFoxController: OcaControllerInternal, CustomStringConvert
     }
   }
 
+  /// Returns once the server has taken `data`, so that the write backlog budget counts what
+  /// a peer has yet to read, and expires one that has stopped reading. Returns too once the
+  /// connection has ended, whichever side ended it, as nothing will take what is sent.
   package func sendOcp1EncodedData(_ data: Data) async throws {
-    if _usesTextFrames {
-      outputStream.yield(.text(String(decoding: data, as: UTF8.self)))
-    } else {
-      outputStream.yield(.data(data))
-    }
+    await output.send(_usesTextFrames ? .text(String(decoding: data, as: UTF8.self)) : .data(data))
   }
 
   package func close() async {
     receiveMessageTask?.cancel()
     receiveMessageTask = nil
     _messages.finish()
-    outputStream.finish()
+    output.finish()
 
     keepAliveTask?.cancel()
     keepAliveTask = nil
@@ -186,7 +188,7 @@ package actor OcaFlyingFoxController: OcaControllerInternal, CustomStringConvert
     receiveMessageTask?.cancel()
     keepAliveTask?.cancel()
     _messages.finish()
-    outputStream.finish()
+    output.finish()
   }
 
   package nonisolated var description: String {

@@ -691,6 +691,14 @@ private func makeWSEndpoint(
   return (endpoint, endpointTask, port)
 }
 
+/// A GetDeviceName command on the device manager, as one OCP.1 PDU.
+func getDeviceNamePdu(handle: OcaUint32) throws -> Data {
+  try OcaControlProtocol.ocp1.encodePdu(
+    [Ocp1Command(handle: handle, targetONo: OcaDeviceManagerONo, methodID: OcaMethodID("3.4"))],
+    type: .ocaCmdRrq
+  )
+}
+
 /// A minimal RFC 6455 client, so the handshake and close codes can be checked on
 /// Linux, where URLSession's WebSocket support depends on how libcurl was built.
 struct RawWebSocket {
@@ -776,6 +784,34 @@ struct RawWebSocket {
     var payload = length > 0 ? try await socket.read(bytes: length) : []
     if let mask { payload = payload.enumerated().map { $1 ^ mask[$0 % 4] } }
     return (header[0] & 0x80 != 0, header[0] & 0x0F, payload)
+  }
+
+  /// Reads binary frames as one byte stream, as AES70-3 8.4.3.4.4 requires of a
+  /// controller too, until a response has arrived for each of `handles`.
+  func ocp1Responses(for handles: Set<OcaUint32>) async throws -> [OcaUint32: Ocp1Response] {
+    let reader = OcaControlProtocol.ocp1.makeReader(
+      preservesPduBoundaries: false,
+      maximumPduSize: OcaControlProtocol.defaultMaximumPduSize
+    )
+    var responses = [OcaUint32: Ocp1Response]()
+    while !handles.isSubset(of: responses.keys) {
+      let pdu = try await reader.nextPdu { _, _ in
+        while true {
+          let (opcode, payload) = try await receiveMessage()
+          switch opcode {
+          case 0x2 where !payload.isEmpty: return Data(payload)
+          case 0x2, 0x9, 0xA: continue
+          default: throw Ocp1Error.invalidMessageType
+          }
+        }
+      }
+      let (messageType, messages) = try OcaControlProtocol.ocp1.decodePdu(pdu)
+      guard messageType == .ocaRsp else { continue }
+      for case let response as Ocp1Response in messages {
+        responses[response.handle] = response
+      }
+    }
+    return responses
   }
 
   /// Reads until the device's close frame and returns its status code.
