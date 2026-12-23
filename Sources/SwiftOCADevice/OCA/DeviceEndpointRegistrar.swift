@@ -119,65 +119,38 @@ package func runBonjourEndpointRegistrar(
 ) async throws {
   let logger = await device.logger
   let deviceManager = await device.deviceManager!
-  var dnsServiceRegistration: DNSServiceRegistration?
 
   logger.trace("starting DNS endpoint registration task")
-
-  do {
-    for try await deviceName in deviceManager.$deviceName {
-      try Task.checkCancellation()
-      await dnsServiceRegistration?.deregister()
-      dnsServiceRegistration = nil
-      // the interface holding the address, or the one the socket is bound to, looked up
-      // again at each registration
-      let scope = address.map { bonjourAdvertisingScope(for: $0, interfaceName: interfaceName) } ??
-        .anyInterface
-      guard let interfaceIndex = scope.interfaceIndex else {
-        logger.debug("not advertising \(address?._presentationAddress ?? "*"): not reachable")
-        continue
-      }
-      dnsServiceRegistration = try? await DNSServiceRegistration(
-        interfaceIndex: interfaceIndex,
-        name: deviceName,
-        regType: serviceType.rawValue,
-        port: port,
-        txtRecord: deviceManager.txtRecords(adding: txtRecordAdditions)
-      )
-    }
-  } catch {
-    // deregistered at once, so the responder sends its goodbye before a fast shutdown;
-    // deinit would deallocate sdRef too, but only once the last reference goes
-    await dnsServiceRegistration?.deregister()
-    throw error
-  }
-
-  await dnsServiceRegistration?.deregister()
+  await advertiseDNSService(
+    serviceType: serviceType.rawValue,
+    address: address,
+    interfaceName: interfaceName,
+    port: port,
+    deviceManager: deviceManager,
+    logger: logger,
+    retryDelay: .seconds(1)...Duration.seconds(60)
+  ) { deviceManager.txtRecords(adding: txtRecordAdditions) }
   logger.trace("ending DNS endpoint registration task")
+  try Task.checkCancellation()
 }
 
 /// A service registered with DNS-SD for as long as the registration exists or until it
-/// is deregistered. The service type is the caller's, so this serves registrations other
-/// than OCA's own.
+/// is deregistered, or until its connection to the responder fails, as it does when the
+/// responder is restarted. The service type is the caller's, so this serves registrations
+/// other than OCA's own.
 @_spi(SwiftOCAPrivate)
 public actor DNSServiceRegistration {
-  private nonisolated(unsafe) var sdRef: DNSServiceRef!
-  private(set) var flags: DNSServiceFlags = 0
-  private(set) var name: String?
-  private(set) var domain: String?
-  private(set) var lastError = DNSServiceErrorType(kDNSServiceErr_NoError)
+  private nonisolated(unsafe) let sdRef: DNSServiceRef
+  /// Processes the responder's replies; once cancelled it deallocates `sdRef`.
+  private nonisolated(unsafe) let source: DispatchSourceRead
+  /// The source's queue, on which alone `sdRef` is used.
+  private let queue: DispatchQueue
+  /// Left once `sdRef` has been deallocated.
+  private let deallocation = DispatchGroup()
 
-  func callBack(
-    flags: DNSServiceFlags,
-    error: DNSServiceErrorType,
-    name: String?,
-    regType: String?,
-    domain: String?
-  ) {
-    self.flags = flags
-    self.name = name
-    self.domain = domain
-    lastError = error
-  }
+  /// Yields the error that ended the registration, if one does, and then ends, as it does
+  /// when the service is deregistered. For one reader.
+  public nonisolated let failure: AsyncStream<DNSServiceError>
 
   /// Registers the service. A nil `name` is the host's name, a nil `domain` the default
   /// domains and a nil `host` this host. `txtRecord` is encoded by
@@ -192,13 +165,12 @@ public actor DNSServiceRegistration {
     port: UInt16, // in host byte order, unlike DNSServiceRegister() API
     txtRecord: [(String, String)] = []
   ) async throws {
-    self.flags = flags
-    self.name = name
-    self.domain = domain
+    let (failure, continuation) = AsyncStream<DNSServiceError>.makeStream()
+    let context = Unmanaged.passRetained(DNSServiceRegistrationContext(failure: continuation))
 
     let txtRecordBuffer = DNSServiceTXTRecord.encode(txtRecord)
 
-    nonisolated(unsafe) var sdRef: DNSServiceRef!
+    var sdRef: DNSServiceRef?
 
     let error = txtRecordBuffer.withUnsafeBufferPointer { txtRecordBufferPointer in
       DNSServiceRegister(
@@ -213,37 +185,64 @@ public actor DNSServiceRegistration {
         UInt16(txtRecordBufferPointer.count),
         txtRecordBufferPointer.baseAddress,
         DNSServiceRegisterBlock_Thunk,
-        // unretained: deinit deallocates sdRef, after which no callback can arrive
-        Unmanaged.passUnretained(self).toOpaque()
+        context.toOpaque()
       )
     }
 
-    guard error == DNSServiceErrorType(kDNSServiceErr_NoError) else {
+    guard error == DNSServiceErrorType(kDNSServiceErr_NoError), let sdRef else {
+      context.release()
       throw DNSServiceError(rawValue: error) ?? DNSServiceError.unknown
     }
 
+    let queue = DispatchQueue(label: "com.padl.SwiftOCA.DNSServiceRegister")
+    let source = DispatchSource.makeReadSource(fileDescriptor: DNSServiceRefSockFD(sdRef), queue: queue)
     self.sdRef = sdRef
+    self.source = source
+    self.queue = queue
+    self.failure = failure
+
+    let deallocation = deallocation
+    deallocation.enter()
+    nonisolated(unsafe) let unsafeSdRef = sdRef
+    // cancelling the source, as deinit does at the latest, releases its handlers
+    source.setEventHandler { [source] in
+      let error = DNSServiceProcessResult(unsafeSdRef)
+      if error != DNSServiceErrorType(kDNSServiceErr_NoError) {
+        continuation.yield(DNSServiceError(rawValue: error) ?? .unknown)
+      } else if !context.takeUnretainedValue().hasFailed {
+        return
+      }
+      source.cancel()
+    }
+    source.setCancelHandler {
+      DNSServiceRefDeallocate(unsafeSdRef)
+      context.release()
+      continuation.finish()
+      deallocation.leave()
+    }
+    source.resume()
   }
 
   /// Replaces the TXT record of the registered service, which stays registered. Throws
-  /// `DNSServiceError.badReference` once the service has been deregistered.
+  /// `DNSServiceError.badReference` once the service has been deregistered or has failed.
   public func update(txtRecord: [(String, String)]) throws {
-    guard let sdRef else { throw DNSServiceError.badReference }
-
     var txtRecordBuffer = DNSServiceTXTRecord.encode(txtRecord)
     // RFC 6763 section 6.1: a record with no entries is a single zero byte
     if txtRecordBuffer.isEmpty { txtRecordBuffer = [0] }
 
-    let error = txtRecordBuffer.withUnsafeBufferPointer { txtRecordBufferPointer in
-      // a nil record is the service's primary TXT record; a zero TTL is the default one
-      DNSServiceUpdateRecord(
-        sdRef,
-        nil,
-        0,
-        UInt16(txtRecordBufferPointer.count),
-        txtRecordBufferPointer.baseAddress,
-        0
-      )
+    let error = queue.sync {
+      guard !source.isCancelled else { return DNSServiceErrorType(kDNSServiceErr_BadReference) }
+      return txtRecordBuffer.withUnsafeBufferPointer { txtRecordBufferPointer in
+        // a nil record is the service's primary TXT record; a zero TTL is the default one
+        DNSServiceUpdateRecord(
+          sdRef,
+          nil,
+          0,
+          UInt16(txtRecordBufferPointer.count),
+          txtRecordBufferPointer.baseAddress,
+          0
+        )
+      }
     }
 
     guard error == DNSServiceErrorType(kDNSServiceErr_NoError) else {
@@ -251,17 +250,27 @@ public actor DNSServiceRegistration {
     }
   }
 
-  public func deregister() {
-    if let sdRef {
-      DNSServiceRefDeallocate(sdRef)
-      self.sdRef = nil
+  /// Returns once the service has been withdrawn.
+  public func deregister() async {
+    source.cancel()
+    await withCheckedContinuation { continuation in
+      deallocation.notify(queue: queue) { continuation.resume() }
     }
   }
 
   deinit {
-    if let sdRef {
-      DNSServiceRefDeallocate(sdRef)
-    }
+    source.cancel()
+  }
+}
+
+/// What the callback of a registration needs, which outlives it until `sdRef` is deallocated.
+private final class DNSServiceRegistrationContext: Sendable {
+  let failure: AsyncStream<DNSServiceError>.Continuation
+  /// Set by the callback, which the source's event handler calls, and read there after it.
+  nonisolated(unsafe) var hasFailed = false
+
+  init(failure: AsyncStream<DNSServiceError>.Continuation) {
+    self.failure = failure
   }
 }
 
@@ -275,19 +284,10 @@ private func DNSServiceRegisterBlock_Thunk(
   _ domain: UnsafePointer<CChar>?,
   _ context: UnsafeMutableRawPointer?
 ) {
-  let service = Unmanaged<DNSServiceRegistration>.fromOpaque(context!)
-    .takeUnretainedValue()
-
-  let name = name != nil ? String(cString: name!) : nil
-  let regType = regType != nil ? String(cString: regType!) : nil
-  let domain = domain != nil ? String(cString: domain!) : nil
-
-  Task { @Sendable in
-    await service.callBack(
-      flags: flags,
-      error: error, name: name, regType: regType, domain: domain
-    )
-  }
+  guard let context, error != DNSServiceErrorType(kDNSServiceErr_NoError) else { return }
+  let registration = Unmanaged<DNSServiceRegistrationContext>.fromOpaque(context).takeUnretainedValue()
+  registration.hasFailed = true
+  registration.failure.yield(DNSServiceError(rawValue: error) ?? .unknown)
 }
 
 public enum DNSServiceError: Int32, Error {
