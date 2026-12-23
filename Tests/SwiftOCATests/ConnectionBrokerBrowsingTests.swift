@@ -38,6 +38,31 @@ private struct MockServiceInfo: OcaNetworkAdvertisingServiceInfo {
   }
 }
 
+/// Fails to resolve the first `failures` times it is asked.
+private final class UnreliableServiceInfo: OcaNetworkAdvertisingServiceInfo {
+  let name = "Unreliable"
+  let failures: Int
+  let attempts = Mutex(0)
+
+  init(failures: Int) { self.failures = failures }
+
+  var service: OcaNetworkAdvertisingService { .mDNS_DNSSD }
+  var serviceType: OcaNetworkAdvertisingServiceType { .tcp }
+  var domain: String { "local." }
+  var hostname: String { "mock.local." }
+  var port: UInt16 { 65000 }
+  var addresses: [Data] { [] }
+  var txtRecords: [String: String] { [:] }
+
+  func resolve() async throws {
+    let attempt = attempts.withLock { $0 += 1; return $0 }
+    if attempt <= failures { throw Ocp1Error.serviceResolutionFailed }
+  }
+
+  static func == (lhs: UnreliableServiceInfo, rhs: UnreliableServiceInfo) -> Bool { lhs === rhs }
+  func hash(into hasher: inout Hasher) { hasher.combine(name) }
+}
+
 private extension OcaNetworkAdvertisingServiceBrowserResult {
   var text: String {
     switch self {
@@ -90,13 +115,16 @@ struct ConnectionBrokerBrowsingTests {
   ) async -> [String] {
     let (stream, continuation) = AsyncStream<Result>.makeStream()
     for result in results { continuation.yield(result) }
-    continuation.finish()
 
     let (finished, finishedContinuation) = AsyncStream<String>.makeStream()
-    await OcaConnectionBroker._forEachBrowseResult(in: stream) { result in
-      await body(result)
-      finishedContinuation.yield(result.text)
+    let browsing = Task {
+      await OcaConnectionBroker._forEachBrowseResult(in: stream) { result in
+        await body(result)
+        finishedContinuation.yield(result.text)
+      }
     }
+    // once all have been handled, as what is left when the results end is cancelled
+    defer { browsing.cancel() }
 
     var order = [String]()
     for await text in finished {
@@ -136,6 +164,60 @@ struct ConnectionBrokerBrowsingTests {
     }
 
     #expect(order == ["added Device", "removed Device", "added Device"])
+  }
+
+  @Test(.timeLimit(.minutes(1)))
+  func aServiceThatDoesNotResolveIsTriedAgain() async {
+    let service = UnreliableServiceInfo(failures: 3)
+    #expect(await OcaConnectionBroker._resolve(service, options: .init(reconnectPauseInterval: .milliseconds(1))))
+    #expect(service.attempts.withLock { $0 } == 4)
+  }
+
+  @Test(.timeLimit(.minutes(1)))
+  func aServiceThatResolvesOnceCancelledIsNotAdded() async {
+    let service = UnreliableServiceInfo(failures: 0)
+    let resolving = Task {
+      withUnsafeCurrentTask { $0?.cancel() }
+      return await OcaConnectionBroker._resolve(service, options: .init())
+    }
+    #expect(await resolving.value == false)
+  }
+
+  /// Nor does it keep its removal waiting, even if it was reported twice.
+  @Test(.timeLimit(.minutes(1)))
+  func aServiceIsNotTriedAgainOnceRemoved() async {
+    let service = UnreliableServiceInfo(failures: .max)
+    let resolved = Mutex([Bool]())
+
+    let results = [Result.added(service), .added(service), .removed(service)]
+    let order = await handled(results) { result in
+      guard case .added = result else { return }
+      let isResolved = await OcaConnectionBroker._resolve(service, options: .init(reconnectPauseInterval: .seconds(3600)))
+      resolved.withLock { $0.append(isResolved) }
+    }
+
+    #expect(order == ["added Unreliable", "added Unreliable", "removed Unreliable"])
+    #expect(resolved.withLock { $0 } == [false, false])
+  }
+
+  /// Whether it is told to stop or its results come to an end.
+  @Test(.timeLimit(.minutes(1)), arguments: [true, false])
+  func servicesAreNotTriedAgainOnceBrowsingStops(isCancelled: Bool) async {
+    let service = UnreliableServiceInfo(failures: .max)
+    let (stream, continuation) = AsyncStream<Result>.makeStream()
+    let (finished, finishedContinuation) = AsyncStream<Bool>.makeStream()
+    continuation.yield(.added(service))
+
+    let browsing = Task {
+      await OcaConnectionBroker._forEachBrowseResult(in: stream) { _ in
+        await finishedContinuation
+          .yield(OcaConnectionBroker._resolve(service, options: .init(reconnectPauseInterval: .seconds(3600))))
+      }
+    }
+    #expect(await waitUntil { service.attempts.withLock { $0 } > 0 })
+    if isCancelled { browsing.cancel() } else { continuation.finish() }
+
+    #expect(await finished.first { _ in true } == false)
   }
 
   /// A service is resolved before the broker is asked to add it, as the broker would

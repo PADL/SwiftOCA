@@ -133,7 +133,21 @@ private final class _DNSServiceInfo: OcaNetworkAdvertisingServiceInfo, @unchecke
     }
 
     // Now resolve the hostname to IP addresses, just using the first resolution info for now
-    try await _resolveAddresses(interfaceIndex: UInt32(_currentResolutionInfo.0))
+    let (interfaceIndex, resolutionInfo) = try _currentResolutionInfo
+    guard let hostname = resolutionInfo.hostname, let port = resolutionInfo.port else {
+      throw Ocp1Error.serviceResolutionFailed
+    }
+
+    let addresses = await _resolveDeviceAddresses(
+      host: hostname,
+      port: port,
+      isDatagram: serviceType == .udp
+    )
+    guard !addresses.isEmpty else { throw Ocp1Error.serviceResolutionFailed }
+
+    _resolutionInfo.withLock {
+      $0[interfaceIndex]?.addresses = addresses.map { Data($0.bytes) }
+    }
   }
 
   private func _resolveService(interfaceIndex: UInt32) -> AsyncStream<DNSServiceResolution> {
@@ -153,63 +167,6 @@ private final class _DNSServiceInfo: OcaNetworkAdvertisingServiceInfo, @unchecke
           txtRecords: resolution.txtRecords
         )
       }
-    }
-  }
-
-  private func _resolveAddresses(interfaceIndex: UInt32) async throws {
-    try _resolutionInfo.withLock { resolutionInfo in
-      guard let hostname = resolutionInfo[Int(interfaceIndex)]?.hostname,
-            let port = resolutionInfo[Int(interfaceIndex)]?.port
-      else {
-        throw Ocp1Error.serviceResolutionFailed
-      }
-
-      var hints = addrinfo()
-      hints.ai_family = AF_UNSPEC // Allow both IPv4 and IPv6
-      hints.ai_socktype = serviceType == .udp ? SOCK_DGRAM : SOCK_STREAM
-
-      var result: UnsafeMutablePointer<addrinfo>?
-      defer { if let result { freeaddrinfo(result) } }
-
-      let error = getaddrinfo(hostname, nil, &hints, &result)
-      guard error == 0, let result else {
-        throw Ocp1Error.serviceResolutionFailed
-      }
-
-      let addresses = sequence(first: result, next: { $0.pointee.ai_next })
-        .compactMap { (addrPtr: UnsafeMutablePointer<addrinfo>) -> Data? in
-          let addrInfo = addrPtr.pointee
-          guard addrInfo.ai_addr != nil else { return nil }
-
-          let bytes = UnsafeRawBufferPointer(
-            start: addrInfo.ai_addr,
-            count: Int(addrInfo.ai_addrlen)
-          )
-          guard var sockAddr = try? AnySocketAddress(bytes: Array(bytes)) else { return nil }
-
-          switch sockAddr.family {
-          case sa_family_t(AF_INET):
-            sockAddr.withMutableSockAddr { sa, _ in
-              sa.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { sin in
-                sin.pointee.sin_port = port.bigEndian
-              }
-            }
-          case sa_family_t(AF_INET6):
-            sockAddr.withMutableSockAddr { sa, _ in
-              sa.withMemoryRebound(to: sockaddr_in6.self, capacity: 1) { sin6 in
-                sin6.pointee.sin6_port = port.bigEndian
-              }
-            }
-          case sa_family_t(AF_LOCAL):
-            break
-          default:
-            return nil
-          }
-
-          return Data(sockAddr.bytes)
-        }
-
-      resolutionInfo[Int(interfaceIndex)]!.addresses = Array(addresses)
     }
   }
 
