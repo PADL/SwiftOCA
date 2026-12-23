@@ -295,43 +295,7 @@ private func makeNamedDevice() async throws -> OcaDevice {
   return device
 }
 
-/// A GetDeviceName command on the device manager, as one OCP.1 PDU.
-private func getDeviceNamePdu(handle: OcaUint32) throws -> Data {
-  try OcaControlProtocol.ocp1.encodePdu(
-    [Ocp1Command(handle: handle, targetONo: OcaDeviceManagerONo, methodID: OcaMethodID("3.4"))],
-    type: .ocaCmdRrq
-  )
-}
-
 private extension RawWebSocket {
-  /// Reads binary frames as one byte stream, as AES70-3 8.4.3.4.4 requires of a
-  /// controller too, until a response has arrived for each of `handles`.
-  func ocp1Responses(for handles: Set<OcaUint32>) async throws -> [OcaUint32: Ocp1Response] {
-    let reader = OcaControlProtocol.ocp1.makeReader(
-      preservesPduBoundaries: false,
-      maximumPduSize: OcaControlProtocol.defaultMaximumPduSize
-    )
-    var responses = [OcaUint32: Ocp1Response]()
-    while !handles.isSubset(of: responses.keys) {
-      let pdu = try await reader.nextPdu { _, _ in
-        while true {
-          let (opcode, payload) = try await receiveMessage()
-          switch opcode {
-          case 0x2 where !payload.isEmpty: return Data(payload)
-          case 0x2, 0x9, 0xA: continue
-          default: throw Ocp1Error.invalidMessageType
-          }
-        }
-      }
-      let (messageType, messages) = try OcaControlProtocol.ocp1.decodePdu(pdu)
-      guard messageType == .ocaRsp else { continue }
-      for case let response as Ocp1Response in messages {
-        responses[response.handle] = response
-      }
-    }
-    return responses
-  }
-
   /// Sends a GetDeviceName in one binary frame and checks the answer.
   func assertOcp1RoundTrip(file: StaticString = #filePath, line: UInt = #line) async throws {
     try await send(opcode: 0x2, getDeviceNamePdu(handle: 1))
