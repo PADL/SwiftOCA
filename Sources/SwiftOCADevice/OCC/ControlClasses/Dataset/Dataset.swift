@@ -113,17 +113,20 @@ Sendable {
     )
   }
 
-  /// How much there is to read of a part, whose position and size may be any that a controller
-  /// thinks of, in a dataset of `size` bytes.
-  func count(ofPartAt position: OcaUint64, partSize: OcaUint64, in size: OcaUint64) throws -> Int {
-    guard position <= size else {
+  /// The bytes that a read returns: those asked for that are in the dataset.
+  func partRange(
+    position: OcaUint64,
+    partSize: OcaUint64,
+    datasetSize: OcaUint64
+  ) throws -> Range<Int> {
+    guard position <= datasetSize else {
       throw Ocp1Error.datasetReadFailed
     }
-    return Int(min(partSize, size - position))
+    return Int(position)..<Int(position + min(partSize, datasetSize - position))
   }
 
-  /// Refuses a part that would end past `maxSize`, or past any offset that a file can have.
-  func ensureFits(part: OcaLongBlob, at position: OcaUint64) throws {
+  /// Throws if a write would end past `maxSize`, or past `Int.max`.
+  func checkMaxSize(position: OcaUint64, part: OcaLongBlob) throws {
     let (end, overflow) = position.addingReportingOverflow(OcaUint64(part.count))
     guard !overflow, end <= min(maxSize, OcaUint64(Int.max)) else {
       throw Ocp1Error.arrayOrDataTooBig

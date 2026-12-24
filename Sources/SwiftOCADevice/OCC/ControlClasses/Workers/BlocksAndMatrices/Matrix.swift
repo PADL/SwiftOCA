@@ -257,7 +257,7 @@ open class OcaMatrix<Member: OcaRoot>: OcaWorker {
     )
   }
 
-  private func isValid(coordinate: OcaVector2D<OcaMatrixCoordinate>) async -> Bool {
+  private func isValid(coordinate: OcaVector2D<OcaMatrixCoordinate>) -> Bool {
     coordinate.x < members.nX && coordinate.y < members.nY
   }
 
@@ -266,7 +266,7 @@ open class OcaMatrix<Member: OcaRoot>: OcaWorker {
     at coordinate: OcaVector2D<OcaMatrixCoordinate>
   ) async throws {
     precondition(object != self)
-    guard await isValid(coordinate: coordinate) else {
+    guard isValid(coordinate: coordinate) else {
       throw Ocp1Error.status(.parameterOutOfRange)
     }
     members[Int(coordinate.x), Int(coordinate.y)] = object
@@ -274,7 +274,7 @@ open class OcaMatrix<Member: OcaRoot>: OcaWorker {
   }
 
   open func remove(coordinate: OcaVector2D<OcaMatrixCoordinate>) async throws {
-    guard await isValid(coordinate: coordinate) else {
+    guard isValid(coordinate: coordinate) else {
       throw Ocp1Error.status(.parameterOutOfRange)
     }
     guard members[Int(coordinate.x), Int(coordinate.y)] != nil else {
@@ -289,7 +289,7 @@ open class OcaMatrix<Member: OcaRoot>: OcaWorker {
     at coordinate: OcaVector2D<OcaMatrixCoordinate>
   ) async throws {
     precondition(object != self)
-    guard await isValid(coordinate: coordinate) else {
+    guard isValid(coordinate: coordinate) else {
       throw Ocp1Error.status(.parameterOutOfRange)
     }
     members[Int(coordinate.x), Int(coordinate.y)] = object
@@ -397,7 +397,7 @@ open class OcaMatrix<Member: OcaRoot>: OcaWorker {
     y: OcaMatrixCoordinate,
     from controller: any OcaController
   ) throws -> OcaONo {
-    guard x < members.nX, y < members.nY else {
+    guard isValid(coordinate: OcaVector2D(x: x, y: y)) else {
       throw Ocp1Error.status(.parameterOutOfRange)
     }
     return members[Int(x), Int(y)]?.objectNumber ?? OcaInvalidONo
@@ -410,7 +410,7 @@ open class OcaMatrix<Member: OcaRoot>: OcaWorker {
     memberONo: OcaONo,
     from controller: any OcaController
   ) async throws {
-    guard x < members.nX, y < members.nY else {
+    guard isValid(coordinate: OcaVector2D(x: x, y: y)) else {
       throw Ocp1Error.status(.parameterOutOfRange)
     }
     if memberONo == OcaInvalidONo {

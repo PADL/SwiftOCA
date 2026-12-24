@@ -326,23 +326,23 @@ final class OcaFileDataset: OcaDataset, OcaCompressibleDataset, @unchecked Senda
     do {
       #if canImport(IORing)
       let size = try OcaUint64(fileHandle.getSize())
-      let count = try count(ofPartAt: position, partSize: partSize, in: size)
-      var data = [UInt8](repeating: 0, count: count)
+      let range = try partRange(position: position, partSize: partSize, datasetSize: size)
+      var data = [UInt8](repeating: 0, count: range.count)
 
       try await IORing.shared.read(
         into: &data,
-        count: count,
+        count: range.count,
         offset: IORing.Offset(position),
         from: fileHandle
       )
       #else
       let size = try fileHandle.seekToEnd()
-      let count = try count(ofPartAt: position, partSize: partSize, in: size)
+      let range = try partRange(position: position, partSize: partSize, datasetSize: size)
       try fileHandle.seek(toOffset: position)
       // `nil` at the end of the file
-      let data = try fileHandle.read(upToCount: count) ?? Data()
+      let data = try fileHandle.read(upToCount: range.count) ?? Data()
       #endif
-      return (position + OcaUint64(count) >= size, .init(data))
+      return (range.upperBound >= size, .init(data))
     } catch {
       throw Ocp1Error.datasetReadFailed
     }
@@ -355,7 +355,7 @@ final class OcaFileDataset: OcaDataset, OcaCompressibleDataset, @unchecked Senda
     from controller: OcaController?
   ) async throws {
     let fileHandle: IOSessionHandle = try resolveIOSessionHandle(handle, controller: controller)
-    try ensureFits(part: part, at: position)
+    try checkMaxSize(position: position, part: part)
     if let maxTotalSize {
       let url = try dirEntry.url
       let ownSize = OcaUint64(try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0)

@@ -21,6 +21,71 @@ import Foundation
 @testable @_spi(SwiftOCAPrivate) import SwiftOCADevice
 @preconcurrency import XCTest
 
+/// Reads and writes parts of a dataset that `provider` constructs, at its bounds and past them.
+func checkPartBounds(provider: some OcaDatasetStorageProvider) async throws {
+  let contents = Data("0123456789".utf8)
+  let oNo = try await provider.construct(
+    classID: SwiftOCADevice.OcaDataset.classID,
+    targetONo: OcaRootBlockONo,
+    datasetONo: nil,
+    name: "parts",
+    type: OcaParamDatasetMimeType,
+    maxSize: .max,
+    initialContents: .init(contents),
+    controller: nil
+  )
+  let dataset = try await provider.resolve(targetONo: OcaRootBlockONo, datasetONo: oNo)
+
+  let (_, readHandle) = try await dataset.openRead(lockState: .noLock, controller: nil)
+  let parts: [(position: OcaUint64, partSize: OcaUint64, contents: String, complete: Bool)] = [
+    (0, 4, "0123", false),
+    (0, .max, "0123456789", true),
+    (4, .max, "456789", true),
+    (8, 4, "89", true),
+    (10, 1, "", true),
+  ]
+  for part in parts {
+    let (complete, blob) = try await dataset.read(
+      handle: readHandle,
+      position: part.position,
+      partSize: part.partSize,
+      controller: nil
+    )
+    XCTAssertEqual(Data(blob), Data(part.contents.utf8))
+    XCTAssertEqual(complete, part.complete)
+  }
+  for position in [11, .max] as [OcaUint64] {
+    do {
+      _ = try await dataset.read(
+        handle: readHandle,
+        position: position,
+        partSize: 2,
+        controller: nil
+      )
+      XCTFail("expected datasetReadFailed")
+    } catch let error as Ocp1Error {
+      XCTAssertEqual(error, .datasetReadFailed)
+    }
+  }
+  try await dataset.close(handle: readHandle, from: nil)
+
+  let (_, writeHandle) = try await dataset.openWrite(lockState: .noLock, controller: nil)
+  for position in [OcaUint64(Int.max), .max] {
+    do {
+      try await dataset.write(
+        handle: writeHandle,
+        position: position,
+        part: .init(contents),
+        from: nil
+      )
+      XCTFail("expected arrayOrDataTooBig")
+    } catch let error as Ocp1Error {
+      XCTAssertEqual(error, .arrayOrDataTooBig)
+    }
+  }
+  try await dataset.close(handle: writeHandle, from: nil)
+}
+
 final class FileDatasetStorageProviderTests: XCTestCase {
   private var basePath: URL!
 
@@ -550,58 +615,11 @@ final class FileDatasetStorageProviderTests: XCTestCase {
     endpointTask.cancel()
   }
 
-  func testPartsOfAnyPositionAndSize() async throws {
+  func testReadAndWritePartBounds() async throws {
     let device = OcaDevice()
     try await device.initializeDefaultObjects()
     let provider = try OcaFileDatasetStorageProvider(basePath: basePath, deviceDelegate: device)
-    let contents = Data("0123456789".utf8)
-    let oNo = try await provider.construct(
-      classID: SwiftOCADevice.OcaDataset.classID,
-      targetONo: OcaRootBlockONo,
-      datasetONo: nil,
-      name: "parts",
-      type: OcaParamDatasetMimeType,
-      maxSize: .max,
-      initialContents: .init(contents),
-      controller: nil
-    )
-    let dataset = try await provider.resolve(targetONo: OcaRootBlockONo, datasetONo: oNo)
-
-    let (_, reading) = try await dataset.openRead(lockState: .noLock, controller: nil)
-    // only what there is comes back, however much is asked for
-    for (position, partSize, expected) in [
-      (0, 4, "0123"), (4, .max, "456789"), (0, .max, "0123456789"), (8, 4, "89"), (10, 1, ""),
-    ] as [(OcaUint64, OcaUint64, String)] {
-      let (complete, blob) = try await dataset.read(
-        handle: reading, position: position, partSize: partSize, controller: nil
-      )
-      XCTAssertEqual(Data(blob), Data(expected.utf8))
-      XCTAssertEqual(complete, partSize != 4 || position == 8)
-    }
-    for position in [11, .max] as [OcaUint64] {
-      do {
-        _ = try await dataset.read(
-          handle: reading, position: position, partSize: 2, controller: nil
-        )
-        XCTFail("expected datasetReadFailed")
-      } catch let error as Ocp1Error {
-        XCTAssertEqual(error, .datasetReadFailed)
-      }
-    }
-    try await dataset.close(handle: reading, from: nil)
-
-    let (_, writing) = try await dataset.openWrite(lockState: .noLock, controller: nil)
-    for position in [OcaUint64(Int.max), .max] {
-      do {
-        try await dataset.write(
-          handle: writing, position: position, part: .init(contents), from: nil
-        )
-        XCTFail("expected arrayOrDataTooBig")
-      } catch let error as Ocp1Error {
-        XCTAssertEqual(error, .arrayOrDataTooBig)
-      }
-    }
-    try await dataset.close(handle: writing, from: nil)
+    try await checkPartBounds(provider: provider)
   }
 
   func testMaxDatasetSize() async throws {

@@ -167,11 +167,8 @@ final class MatrixTests: XCTestCase {
     defer { Task { await h.tearDown() } }
 
     for (x, y) in [(Self.columns, 0), (0, Self.rows), (Self.wildcard, Self.wildcard)] {
-      do {
-        _ = try await h.matrix.getMember(x: x, y: y)
-        XCTFail("expected parameterOutOfRange")
-      } catch let Ocp1Error.status(status) {
-        XCTAssertEqual(status, .parameterOutOfRange)
+      await XCTAssertThrowsStatus(.parameterOutOfRange) {
+        try await h.matrix.getMember(x: x, y: y)
       }
     }
   }

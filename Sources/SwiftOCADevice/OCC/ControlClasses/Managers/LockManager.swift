@@ -94,7 +94,7 @@ public class OcaLockManager: OcaManager {
     guard type != .noLock else {
       throw Ocp1Error.status(.parameterError)
     }
-    guard !timeout.isNaN else {
+    guard timeout >= 0 else {
       throw Ocp1Error.status(.parameterOutOfRange)
     }
 
@@ -119,8 +119,8 @@ public class OcaLockManager: OcaManager {
 
     do {
       try await withThrowingTimeout(
-        // no `Duration` holds the longest that may be asked for
-        of: .seconds(Double(min(max(timeout, 0), 1e9))),
+        // `Duration` traps on a longer one than it can hold
+        of: .seconds(Double(min(timeout, 1e9))),
         clock: .continuous,
         operation: { @OcaDevice in
           try await withTaskCancellationHandler {

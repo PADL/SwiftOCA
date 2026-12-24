@@ -123,7 +123,7 @@ final class LockWaitTests: XCTestCase {
   }
 
   @OcaDevice
-  func testATimeoutTooLongForAnyClockIsWaitedOut() async throws {
+  func testAVeryLongTimeoutIsAccepted() async throws {
     for timeout in [OcaTimeInterval.infinity, .greatestFiniteMagnitude] {
       let fixture = try await makeFixture()
       let waiting = Task { @OcaDevice in try await Self.lockWait(fixture, timeout: timeout) }
@@ -137,13 +137,12 @@ final class LockWaitTests: XCTestCase {
   }
 
   @OcaDevice
-  func testATimeoutThatIsNoNumberIsRefused() async throws {
+  func testANegativeOrNaNTimeoutIsRefused() async throws {
     let fixture = try await makeFixture()
-    do {
-      _ = try await Self.lockWait(fixture, timeout: .nan)
-      XCTFail("expected parameterOutOfRange")
-    } catch let Ocp1Error.status(status) {
-      XCTAssertEqual(status, .parameterOutOfRange)
+    for timeout in [-1, -.infinity, .nan] as [OcaTimeInterval] {
+      await XCTAssertThrowsStatus(.parameterOutOfRange) {
+        try await Self.lockWait(fixture, timeout: timeout)
+      }
     }
     XCTAssertEqual(fixture.lockManager.lockWaiterCount, 0)
   }
