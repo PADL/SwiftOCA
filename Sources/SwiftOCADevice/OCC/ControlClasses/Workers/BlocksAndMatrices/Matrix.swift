@@ -396,8 +396,11 @@ open class OcaMatrix<Member: OcaRoot>: OcaWorker {
     x: OcaMatrixCoordinate,
     y: OcaMatrixCoordinate,
     from controller: any OcaController
-  ) -> OcaONo {
-    members[Int(x), Int(y)]?.objectNumber ?? OcaInvalidONo
+  ) throws -> OcaONo {
+    guard x < members.nX, y < members.nY else {
+      throw Ocp1Error.status(.parameterOutOfRange)
+    }
+    return members[Int(x), Int(y)]?.objectNumber ?? OcaInvalidONo
   }
 
   @OcaDeviceMethod(SwiftOCA.OcaMatrix.Methods.setMember)

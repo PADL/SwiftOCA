@@ -123,6 +123,32 @@ final class LockWaitTests: XCTestCase {
   }
 
   @OcaDevice
+  func testATimeoutTooLongForAnyClockIsWaitedOut() async throws {
+    for timeout in [OcaTimeInterval.infinity, .greatestFiniteMagnitude] {
+      let fixture = try await makeFixture()
+      let waiting = Task { @OcaDevice in try await Self.lockWait(fixture, timeout: timeout) }
+      let registered = await eventually { fixture.lockManager.lockWaiterCount == 1 }
+      XCTAssertTrue(registered)
+      try await fixture.object.unlock(from: fixture.holder)
+      _ = try await waiting.value
+      let lockState = await fixture.object.lockState
+      XCTAssertEqual(lockState, .lockedNoReadWrite(fixture.waiter.id))
+    }
+  }
+
+  @OcaDevice
+  func testATimeoutThatIsNoNumberIsRefused() async throws {
+    let fixture = try await makeFixture()
+    do {
+      _ = try await Self.lockWait(fixture, timeout: .nan)
+      XCTFail("expected parameterOutOfRange")
+    } catch let Ocp1Error.status(status) {
+      XCTAssertEqual(status, .parameterOutOfRange)
+    }
+    XCTAssertEqual(fixture.lockManager.lockWaiterCount, 0)
+  }
+
+  @OcaDevice
   func testAnAbortedWaiterIsGoneAndALaterUnlockDoesNotLockForIt() async throws {
     let fixture = try await makeFixture()
     let waiting = try await startWaiting(fixture)

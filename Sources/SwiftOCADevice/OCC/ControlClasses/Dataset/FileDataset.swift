@@ -324,28 +324,25 @@ final class OcaFileDataset: OcaDataset, OcaCompressibleDataset, @unchecked Senda
   ) async throws -> (OcaBoolean, OcaLongBlob) {
     let fileHandle: IOSessionHandle = try resolveIOSessionHandle(handle, controller: controller)
     do {
-      guard position + partSize <= maxSize else {
-        throw Ocp1Error.arrayOrDataTooBig
-      }
       #if canImport(IORing)
-      let size = try fileHandle.getSize()
-      var data = [UInt8](repeating: 0, count: Int(partSize))
+      let size = try OcaUint64(fileHandle.getSize())
+      let count = try count(ofPartAt: position, partSize: partSize, in: size)
+      var data = [UInt8](repeating: 0, count: count)
 
       try await IORing.shared.read(
         into: &data,
-        count: Int(partSize),
+        count: count,
         offset: IORing.Offset(position),
         from: fileHandle
       )
-      let complete = position + partSize >= OcaUint64(size)
       #else
+      let size = try fileHandle.seekToEnd()
+      let count = try count(ofPartAt: position, partSize: partSize, in: size)
       try fileHandle.seek(toOffset: position)
-      guard let data = try fileHandle.read(upToCount: Int(partSize)) else {
-        throw Ocp1Error.datasetReadFailed
-      }
-      let complete = fileHandle.availableData.count == 0
+      // `nil` at the end of the file
+      let data = try fileHandle.read(upToCount: count) ?? Data()
       #endif
-      return (complete, .init(data))
+      return (position + OcaUint64(count) >= size, .init(data))
     } catch {
       throw Ocp1Error.datasetReadFailed
     }
@@ -358,9 +355,7 @@ final class OcaFileDataset: OcaDataset, OcaCompressibleDataset, @unchecked Senda
     from controller: OcaController?
   ) async throws {
     let fileHandle: IOSessionHandle = try resolveIOSessionHandle(handle, controller: controller)
-    guard position + OcaUint64(part.count) <= maxSize else {
-      throw Ocp1Error.arrayOrDataTooBig
-    }
+    try ensureFits(part: part, at: position)
     if let maxTotalSize {
       let url = try dirEntry.url
       let ownSize = OcaUint64(try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0)

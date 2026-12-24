@@ -477,6 +477,60 @@ final class SQLiteDatasetStorageProviderTests: XCTestCase {
     endpointTask.cancel()
   }
 
+  func testPartsOfAnyPositionAndSize() async throws {
+    let device = OcaDevice()
+    try await device.initializeDefaultObjects()
+    let provider = try OcaSQLiteDatasetStorageProvider(path: dbPath, deviceDelegate: device)
+    let contents = Data("0123456789".utf8)
+    let oNo = try await provider.construct(
+      classID: SwiftOCADevice.OcaDataset.classID,
+      targetONo: OcaRootBlockONo,
+      datasetONo: nil,
+      name: "parts",
+      type: OcaParamDatasetMimeType,
+      maxSize: .max,
+      initialContents: .init(contents),
+      controller: nil
+    )
+    let dataset = try await provider.resolve(targetONo: OcaRootBlockONo, datasetONo: oNo)
+
+    let (_, reading) = try await dataset.openRead(lockState: .noLock, controller: nil)
+    // only what there is comes back, however much is asked for
+    for (position, partSize, expected) in [
+      (0, 4, "0123"), (4, .max, "456789"), (0, .max, "0123456789"), (8, 4, "89"), (10, 1, ""),
+    ] as [(OcaUint64, OcaUint64, String)] {
+      let (complete, blob) = try await dataset.read(
+        handle: reading, position: position, partSize: partSize, controller: nil
+      )
+      XCTAssertEqual(Data(blob), Data(expected.utf8))
+      XCTAssertEqual(complete, partSize != 4 || position == 8)
+    }
+    for position in [11, .max] as [OcaUint64] {
+      do {
+        _ = try await dataset.read(
+          handle: reading, position: position, partSize: 2, controller: nil
+        )
+        XCTFail("expected datasetReadFailed")
+      } catch let error as Ocp1Error {
+        XCTAssertEqual(error, .datasetReadFailed)
+      }
+    }
+    try await dataset.close(handle: reading, from: nil)
+
+    let (_, writing) = try await dataset.openWrite(lockState: .noLock, controller: nil)
+    for position in [OcaUint64(Int.max), .max] {
+      do {
+        try await dataset.write(
+          handle: writing, position: position, part: .init(contents), from: nil
+        )
+        XCTFail("expected arrayOrDataTooBig")
+      } catch let error as Ocp1Error {
+        XCTAssertEqual(error, .arrayOrDataTooBig)
+      }
+    }
+    try await dataset.close(handle: writing, from: nil)
+  }
+
   func testMaxDatasetSize() async throws {
     let device = OcaDevice()
     try await device.initializeDefaultObjects()
