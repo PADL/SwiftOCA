@@ -308,11 +308,18 @@ public actor OcaDevice {
       try await owner.delete(actionObject: object)
     }
     objects[object.objectNumber] = nil
+    // at once, as another object may be registered with the number before this one's
+    // subscribers are told
+    let subscribers = await subscriptionManager?
+      .removeSubscriptions(to: object.objectNumber) ?? []
     #if NonEmbeddedBuild
     await classManager?.didDeregister(object: object)
     if object === classManager { classManager = nil }
     #endif
     await (object as? any OcaRegistrationObserving)?.didDeregister()
+    // not waited for, as a controller may be slow to take what it is sent
+    let objectNumber = object.objectNumber
+    Task { await _notify(subscribers, of: .objectDeleted, emitterONo: objectNumber) }
   }
 
   #if NonEmbeddedBuild
@@ -477,14 +484,30 @@ public actor OcaDevice {
 
     guard let subscriptionManager else { return }
 
+    await _notify(
+      subscriptionManager.subscribers(to: event.emitterONo),
+      of: .event(event, parameters: parameters),
+      emitterONo: event.emitterONo
+    )
+  }
+
+  /// Tells `subscribers`, who are the emitter's or were until it was deregistered, unless
+  /// notifications are disabled: the emitter is then one of the objects that have changed.
+  private func _notify(
+    _ subscribers: [OcaSubscriptionManager.Subscriber],
+    of notification: OcaSubscriberNotification,
+    emitterONo: OcaONo
+  ) async {
+    guard let subscriptionManager else { return }
+
     let state = await subscriptionManager.state
     switch state {
     case .eventsDisabled:
       await subscriptionManager
-        .enqueueObjectChangedWhilstNotificationsDisabled(event.emitterONo)
+        .enqueueObjectChangedWhilstNotificationsDisabled(emitterONo)
       fallthrough
     case .normal:
-      var subscribers = await subscriptionManager.subscribers(to: event.emitterONo)
+      var subscribers = subscribers
       if state != .normal { subscribers.removeAll { !$0.controller.flags.contains(.isInternal) } }
       guard !subscribers.isEmpty else { return }
       let logger = logger
@@ -493,8 +516,7 @@ public actor OcaDevice {
         subscribers = subscribers.compactMap { subscriber in
           do {
             guard try pendingNotifications.push(
-              event,
-              parameters: parameters,
+              notification,
               subscriptions: subscriber.subscriptions,
               for: subscriber.controller
             ) else { return nil }
@@ -504,7 +526,9 @@ public actor OcaDevice {
                 .filter { $0.notificationDeliveryMode == .lightweight }
             )
           } catch {
-            logger.warning("failed to notify \(subscriber.controller) of \(event): \(error)")
+            logger.warning(
+              "failed to notify \(subscriber.controller) of \(notification): \(error)"
+            )
             return nil
           }
         }
@@ -515,14 +539,15 @@ public actor OcaDevice {
           group.addTask {
             do {
               try await subscriber.controller.notify(
-                event,
-                parameters: parameters,
+                notification,
                 subscriptions: subscriber.subscriptions
               )
             } catch Ocp1Error.notConnected {
               // a controller on its way out
             } catch {
-              logger.warning("failed to notify \(subscriber.controller) of \(event): \(error)")
+              logger.warning(
+                "failed to notify \(subscriber.controller) of \(notification): \(error)"
+              )
             }
           }
         }

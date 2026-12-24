@@ -46,6 +46,21 @@ package protocol OcaControllerQueuedSending: OcaController {
 /// The most unsent notification bytes a controller holds for a peer before it is expired.
 package let OcaMaximumWriteBacklogBytes = 1 << 20
 
+/// What the controllers subscribed to an object are told.
+enum OcaSubscriberNotification: Sendable, CustomStringConvertible {
+  case event(OcaEvent, parameters: OcaEventParameters)
+  /// The object has been deregistered, and the subscriptions to it dropped. EV1 has no form
+  /// for this, so only EV2 subscribers are told.
+  case objectDeleted
+
+  var description: String {
+    switch self {
+    case let .event(event, _): "\(event)"
+    case .objectDeleted: "an object's deletion"
+    }
+  }
+}
+
 /// A notification built for a controller, ready to be sent to it.
 private struct OcaNotificationMessage: Sendable {
   let message: any Ocp1Message
@@ -65,8 +80,48 @@ extension OcaController {
     }
   }
 
-  /// One notification for each of `subscriptions` that the event matches.
   fileprivate nonisolated func notifications(
+    for notification: OcaSubscriberNotification,
+    subscriptions: Set<OcaSubscriptionManagerSubscription>
+  ) throws -> [OcaNotificationMessage] {
+    switch notification {
+    case let .event(event, parameters):
+      try notifications(for: event, parameters: parameters, subscriptions: subscriptions)
+    case .objectDeleted:
+      try objectDeletedNotifications(subscriptions: subscriptions)
+    }
+  }
+
+  /// One exception for each event subscribed to, and for each place it was to be sent. It
+  /// does not say which property, so several property subscriptions have one between them.
+  private nonisolated func objectDeletedNotifications(
+    subscriptions: Set<OcaSubscriptionManagerSubscription>
+  ) throws -> [OcaNotificationMessage] {
+    let ended = Set(subscriptions.lazy.filter { $0.version == .ev2 }.map {
+      OcaSubscriptionManagerSubscription.subscription2(OcaSubscription2(
+        event: $0.event,
+        notificationDeliveryMode: $0.notificationDeliveryMode,
+        destinationInformation: $0.destinationInformation
+      )).canonicalized()
+    })
+    guard !ended.isEmpty else { return [] }
+    let data: Data = try Ocp1Encoder().encode(Ocp1Notification2ExceptionData(
+      exceptionType: .objectDeleted,
+      tryAgain: false,
+      exceptionData: OcaBlob()
+    ))
+    return ended.map {
+      OcaNotificationMessage(
+        message: Ocp1Notification2(event: $0.event, notificationType: .exception, data: data),
+        type: .ocaNtf2,
+        destination: $0.notificationDeliveryMode == .lightweight
+          ? $0.destinationInformation : nil
+      )
+    }
+  }
+
+  /// One notification for each of `subscriptions` that the event matches.
+  private nonisolated func notifications(
     for event: OcaEvent,
     parameters eventParameters: OcaEventParameters,
     subscriptions: Set<OcaSubscriptionManagerSubscription>
@@ -126,17 +181,12 @@ extension OcaController {
     return notifications
   }
 
-  /// Sends the event for each of `subscriptions` it matches, each in a PDU of its own.
+  /// Sends the notification for each of `subscriptions` it matches, each in a PDU of its own.
   func notify(
-    _ event: OcaEvent,
-    parameters eventParameters: OcaEventParameters,
+    _ notification: OcaSubscriberNotification,
     subscriptions: Set<OcaSubscriptionManagerSubscription>
   ) async throws {
-    let notifications = try notifications(
-      for: event,
-      parameters: eventParameters,
-      subscriptions: subscriptions
-    )
+    let notifications = try notifications(for: notification, subscriptions: subscriptions)
     for notification in notifications {
       if let destination = notification.destination {
         try await (self as! OcaControllerLightweightNotifying)
@@ -178,18 +228,16 @@ struct OcaPendingNotifications: Sendable {
     return pending.endIndex - 1
   }
 
-  /// Adds the event's notifications for the controller. Lightweight ones are not added:
-  /// true is returned if there are any, for the caller to send.
+  /// Adds the notification for the controller's subscriptions. Lightweight ones are not
+  /// added: true is returned if there are any, for the caller to send.
   mutating func push(
-    _ event: OcaEvent,
-    parameters: OcaEventParameters,
+    _ notification: OcaSubscriberNotification,
     subscriptions: Set<OcaSubscriptionManagerSubscription>,
     for controller: any OcaController
   ) throws -> Bool {
     var lightweight = false
     let notifications = try controller.notifications(
-      for: event,
-      parameters: parameters,
+      for: notification,
       subscriptions: subscriptions
     )
     var index: Int?
