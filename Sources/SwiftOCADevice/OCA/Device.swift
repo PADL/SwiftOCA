@@ -308,6 +308,7 @@ public actor OcaDevice {
       try await owner.delete(actionObject: object)
     }
     objects[object.objectNumber] = nil
+    await subscriptionManager?.removeSubscriptions(to: object.objectNumber)
     #if NonEmbeddedBuild
     await classManager?.didDeregister(object: object)
     if object === classManager { classManager = nil }

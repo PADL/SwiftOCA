@@ -183,6 +183,12 @@ public class OcaSubscriptionManager: OcaManager {
     }
   }
 
+  /// Drops every subscription to the emitter's events, as when it has been deregistered: an
+  /// object later registered with its number is another object.
+  func removeSubscriptions(to emitterONo: OcaONo) {
+    subscribers[emitterONo] = nil
+  }
+
   /// The controller's subscription with the same `canonicalized()` form as `subscription`.
   /// The search is of its subscriptions to one emitter, which are few.
   private func held(
