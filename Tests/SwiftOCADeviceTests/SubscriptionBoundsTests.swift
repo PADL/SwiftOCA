@@ -258,6 +258,28 @@ final class SubscriptionBoundsTests: XCTestCase {
     XCTAssertEqual(held, [])
   }
 
+  func testAnObjectsSubscriptionsGoWithIt() async throws {
+    let harness = try await makeHarness()
+    defer { harness.endpointTask.cancel() }
+
+    let oNo: OcaONo = 0x0001_0700
+    _ = try await SwiftOCADevice.OcaBlock<SwiftOCADevice.OcaRoot>(
+      objectNumber: oNo,
+      role: "Deleted",
+      deviceDelegate: harness.device
+    )
+    let manager = try await harness.deviceManager
+    let controller = LightweightController()
+    try await manager.addSubscription(subscription2(to: oNo), for: controller)
+    try await manager.addSubscription(subscription2(to: OcaRootBlockONo), for: controller)
+
+    try await harness.device.deregister(objectNumber: oNo)
+    let isSubscribed = await manager.isSubscribed(controller, toEventsFrom: oNo)
+    XCTAssertFalse(isSubscribed)
+    let count = await manager.subscriptionCount(for: controller)
+    XCTAssertEqual(count, 1, "only the deleted object's subscription goes")
+  }
+
   func testAnInProcessCallerIsNotHeldToTheLimit() async throws {
     let harness = try await makeHarness()
     defer { harness.endpointTask.cancel() }

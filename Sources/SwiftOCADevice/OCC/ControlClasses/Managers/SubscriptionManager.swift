@@ -44,7 +44,7 @@ public class OcaSubscriptionManager: OcaManager {
   @OcaDeviceProperty(propertyID: OcaPropertyID("3.1"))
   public var state: OcaSubscriptionManagerState = .normal
 
-  private(set) var objectsChangedWhilstNotificationsDisabled = Set<OcaONo>()
+  private var objectsChangedWhilstNotificationsDisabled = Set<OcaONo>()
   /// The controllers that have disabled notifications since they were last enabled.
   private var notificationsDisabledControllers = Set<OcaController.ID>()
 
@@ -183,12 +183,10 @@ public class OcaSubscriptionManager: OcaManager {
     }
   }
 
-  /// Drops every subscription to the emitter's events, as when it has been deregistered, and
-  /// returns who held them. An object later registered with its number is another object.
-  func removeSubscriptions(to emitterONo: OcaONo) -> [Subscriber] {
-    let subscribers = subscribers(to: emitterONo)
-    self.subscribers[emitterONo] = nil
-    return subscribers
+  /// Drops every subscription to the emitter's events, as when it has been deregistered: an
+  /// object later registered with its number is another object.
+  func removeSubscriptions(to emitterONo: OcaONo) {
+    subscribers[emitterONo] = nil
   }
 
   /// The controller's subscription with the same `canonicalized()` form as `subscription`.
