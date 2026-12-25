@@ -115,7 +115,10 @@ open class OcaSecurityManager: OcaManager {
     by controller: any OcaController,
     command: Ocp1Command
   ) async throws {
-    guard controller.flags.contains(.hasTransportLayerSecurity) else {
+    // a controller without TLS still finds this object by its role
+    guard controller.flags.contains(.hasTransportLayerSecurity) ||
+      command.methodID == SwiftOCA.OcaRoot.Methods.getRole.methodID
+    else {
       throw Ocp1Error.status(.notImplemented)
     }
     try await super.ensureReadable(by: controller, command: command)
