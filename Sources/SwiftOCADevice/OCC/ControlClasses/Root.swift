@@ -207,8 +207,8 @@ open class OcaRoot: CustomStringConvertible, Codable, Sendable, _OcaObjectKeyPat
     }
   }
 
-  // OcaRoot's own methods make no lock check: a controller must be able to identify an
-  // object, and find out who holds its lock, while another controller holds it.
+  // OcaRoot's own methods do not call ensureReadable: a controller must be able to tell an
+  // object's class, and whether it is locked, whatever else the object refuses it.
   @OcaDeviceMethod(SwiftOCA.OcaRoot.Methods.getClassIdentification, access: .unchecked)
   func getClassIdentification(from controller: any OcaController) -> OcaClassIdentification {
     objectIdentification.classIdentification
@@ -220,8 +220,13 @@ open class OcaRoot: CustomStringConvertible, Codable, Sendable, _OcaObjectKeyPat
   }
 
   @OcaDeviceMethod(SwiftOCA.OcaRoot.Methods.getRole, access: .unchecked)
-  func getRole(from controller: any OcaController) -> OcaString {
-    role
+  func getRole(from controller: any OcaController) async throws -> OcaString {
+    // only a total lock hides the role; a class that refuses to be read is still found by it
+    let deviceManager = await deviceDelegate?.deviceManager
+    guard !isReadLocked(by: controller), deviceManager?.isReadLocked(by: controller) != true else {
+      throw Ocp1Error.status(.locked)
+    }
+    return role
   }
 
   @OcaDeviceMethod(SwiftOCA.OcaRoot.Methods.getLockState, access: .unchecked)

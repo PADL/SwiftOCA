@@ -896,7 +896,7 @@ final class HandleCommandArmTests: XCTestCase {
     do {
       _ = try await worker.handleCommand(try command("2.11", on: worker), from: ArmTestController())
       XCTFail("encoded no value over OCP.1")
-    } catch Ocp1Error.status(.parameterOutOfRange) {}
+    } catch Ocp1Error.status(.notImplemented) {}
 
     let get = Ocp1Command(
       handle: 1, targetONo: worker.objectNumber, methodID: OcaMethodID("2.11"),
