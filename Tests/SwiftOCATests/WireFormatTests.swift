@@ -34,10 +34,11 @@ import Testing
     #expect(OcaDBr(value: -6, ref: 20) > OcaDBr(value: 10, ref: 0))
   }
 
-  @Test func theTimeEnumerationsHaveAES70_2023sValues() {
-    #expect(OcaTimeDeliveryMechanism.aes11.rawValue == 11)
-    #expect(OcaTimeDeliveryMechanism.gps.rawValue == 13)
-    #expect(OcaTimeDeliveryMechanism.inrss.rawValue == 17)
+  @Test func theTimeEnumerationsHaveAES70_2024sValues() {
+    #expect(OcaTimeDeliveryMechanism.streamEndpoint.rawValue == 9)
+    #expect(OcaTimeDeliveryMechanism.aes11.rawValue == 10)
+    #expect(OcaTimeDeliveryMechanism.gps.rawValue == 12)
+    #expect(OcaTimeDeliveryMechanism.inrss.rawValue == 16)
     #expect(OcaTimeReferenceType.tai.rawValue == 3)
     #expect(OcaTimeProtocol.aes11.rawValue == 9)
     #expect(OcaTimeProtocol.genlock.rawValue == 10)
