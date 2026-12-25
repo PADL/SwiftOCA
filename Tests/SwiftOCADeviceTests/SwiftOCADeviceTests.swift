@@ -758,6 +758,40 @@ final class HandleCommandArmTests: XCTestCase {
   }
 
   @OcaDevice
+  func testABoundedPropertyRefusesAValueOutsideItsRange() async throws {
+    let device = try await makeDevice()
+    let gain = try await SwiftOCADevice.OcaGain(deviceDelegate: device, addToRootBlock: false)
+    gain.gain = OcaBoundedPropertyValue(value: 0, in: -60...10)
+    let controller = ArmTestController()
+    for value in [-61, 11, .infinity, .nan] as [OcaDB] {
+      await XCTAssertThrowsStatus(.parameterOutOfRange) {
+        try await gain.handleCommand(self.command("4.2", value, on: gain), from: controller)
+      }
+      XCTAssertEqual(gain.gain.value, 0)
+    }
+    for value in [-60, 10] as [OcaDB] {
+      _ = try await gain.handleCommand(command("4.2", value, on: gain), from: controller)
+      XCTAssertEqual(gain.gain.value, value)
+    }
+  }
+
+  @OcaDevice
+  func testADeregisteredObjectLeavesABlockOfItsClass() async throws {
+    let device = try await makeDevice()
+    let block = try await SwiftOCADevice.OcaBlock<SwiftOCADevice.OcaGain>(deviceDelegate: device)
+    let gains = try await [
+      SwiftOCADevice.OcaGain(deviceDelegate: device, addToRootBlock: false),
+      SwiftOCADevice.OcaGain(deviceDelegate: device, addToRootBlock: false),
+    ]
+    for gain in gains {
+      try await block.add(actionObject: gain)
+    }
+    try await device.deregister(object: gains[0])
+    XCTAssertEqual(block.actionObjects, [gains[1]])
+    XCTAssertEqual(gains[0].owner, OcaInvalidONo)
+  }
+
+  @OcaDevice
   func testSignalPathsAreAddedAndDeletedByCommand() async throws {
     let device = try await makeDevice()
     let block = try await SwiftOCADevice.OcaBlock<SwiftOCADevice.OcaRoot>(

@@ -303,9 +303,9 @@ public actor OcaDevice {
       await deviceManager.removeManagerDescriptor(objectNumber: object.objectNumber)
     }
     if let object = object as? OcaOwnable,
-       let owner = await objects[object.owner] as? OcaBlock
+       let owner = await objects[object.owner] as? any OcaBlockContainer
     {
-      try await owner.delete(actionObject: object)
+      try await owner.delete(member: object)
     }
     objects[object.objectNumber] = nil
     await subscriptionManager?.removeSubscriptions(to: object.objectNumber)

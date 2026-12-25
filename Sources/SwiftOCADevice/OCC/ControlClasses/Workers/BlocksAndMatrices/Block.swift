@@ -24,6 +24,7 @@ public protocol OcaBlockContainer: OcaRoot {
 
   var actionObjects: [ActionObject] { get }
   var signalPaths: OcaMap<OcaUint16, OcaSignalPath> { get }
+  func delete(actionObject object: ActionObject) async throws
   #if NonEmbeddedBuild
   var datasetObjects: [OcaDataset] {
     get async throws
@@ -33,7 +34,19 @@ public protocol OcaBlockContainer: OcaRoot {
   }
   /// Sends DatasetObjects (3.7) after a change of `changeType` to the datasets.
   func notifyDatasetObjectsChanged(_ changeType: OcaPropertyChangeType) async
+  func applyParamDataset(oNo: OcaONo, from controller: OcaController?) async throws
+  func storeCurrentParameterData(oNo: OcaONo, from controller: OcaController?) async throws
   #endif
+}
+
+extension OcaBlockContainer {
+  /// Deletes a member of a block whose `ActionObject` the caller does not know.
+  func delete(member object: OcaRoot) async throws {
+    guard let object = object as? ActionObject else {
+      throw Ocp1Error.objectNotPresent(object.objectNumber)
+    }
+    try await delete(actionObject: object)
+  }
 }
 
 @OcaDeviceClass

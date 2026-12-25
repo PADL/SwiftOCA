@@ -282,7 +282,8 @@ extension OcaDeviceManager {
         targetONo: nil,
         datasetONo: datasetParam
       )
-      guard let block = await deviceDelegate.resolve(objectNumber: dataset.owner) as? OcaBlock
+      guard let block = await deviceDelegate
+        .resolve(objectNumber: dataset.owner) as? any OcaBlockContainer
       else {
         continue
       }
@@ -333,11 +334,12 @@ extension OcaDeviceManager {
         targetONo: nil,
         datasetONo: datasetONo
       ),
-        let object = await deviceDelegate.resolve(objectNumber: dataset.owner) as? OcaBlock
+        let block = await deviceDelegate
+        .resolve(objectNumber: dataset.owner) as? any OcaBlockContainer
       else {
         continue
       }
-      try await dataset.storeParameters(object: object, controller: controller)
+      try await block.storeCurrentParameterData(oNo: datasetONo, from: controller)
     }
 
     let patchDataset: OcaDataset
