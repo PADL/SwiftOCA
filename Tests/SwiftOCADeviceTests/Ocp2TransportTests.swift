@@ -373,6 +373,45 @@ final class Ocp2UDPTests: XCTestCase {
     XCTAssertTrue(controllers.isEmpty, "a command before any KeepAlive left a datagram controller behind")
   }
 
+  /// A datagram that cannot be decoded is ignored, and the controller stays, with its locks.
+  func testMalformedDatagramKeepsTheController() async throws {
+    let fixture = try await UDPFixture()
+    defer { fixture.tearDown() }
+
+    let peer = try RawDatagramPeer()
+    defer { peer.close() }
+    try await peer.command(port: fixture.port)
+    let connected = await datagramControllers(for: fixture)
+    let controller = try XCTUnwrap(connected.first)
+    try await fixture.gain.setLockNoReadWrite(from: controller)
+
+    try peer.send("{\"ProtocolVersion\":1,\"Commands\":[{\"Handle\":", to: fixture.port)
+    // longer than the endpoint reads, so cut short
+    try peer.send(String(repeating: " ", count: 2 * Ocp1MaximumDatagramPduSize) + "{}\n", to: fixture.port)
+    // with no keepalive, which would open the controller again
+    try peer.sendCommand(to: fixture.port)
+    let responses = try await peer.receiveResponses()
+    XCTAssertEqual(responses.first?["StatusCode"] as? String, "OK")
+
+    let remaining = await datagramControllers(for: fixture)
+    XCTAssertTrue(remaining.first === controller, "the controller was replaced")
+    let lockState = await fixture.gain.lockState
+    XCTAssertEqual(lockState, .lockedNoReadWrite(controller.id))
+  }
+
+  /// A peer whose first datagram cannot be decoded leaves nothing behind.
+  func testMalformedDatagramBeforeKeepAliveLeavesNoController() async throws {
+    let fixture = try await UDPFixture()
+    defer { fixture.tearDown() }
+
+    let peer = try RawDatagramPeer()
+    defer { peer.close() }
+    try peer.send("{\"ProtocolVersion\":", to: fixture.port)
+    try await Task.sleep(for: .milliseconds(250))
+    let controllers = await fixture.endpoint.controllers
+    XCTAssertTrue(controllers.isEmpty, "a malformed datagram left a controller behind")
+  }
+
   /// One datagram makes a controller, so the table is capped: a newcomer to a full table is
   /// ignored until a controller expires, and the peers the table holds go on being served.
   func testFullTableIgnoresNewcomers() async throws {

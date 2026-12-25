@@ -85,9 +85,21 @@ extension OcaDeviceEndpointPrivate {
     try? await controller.close()
   }
 
+  /// Handles a datagram. One that cannot be decoded is ignored, as if it had been lost, so
+  /// that a controller already open keeps its locks and subscriptions; from any other peer
+  /// it is an error, for the caller to forget the peer.
   package func handle(messagePduData: Data, from controller: ControllerType) async throws {
-    try controlProtocol.validatePacketPdu(messagePduData, maximumPduSize: maximumPduSize)
-    let messageList = try await controller.decodeMessages(from: messagePduData)
+    let messageList: OcaMessageList
+    do {
+      try controlProtocol.validatePacketPdu(messagePduData, maximumPduSize: maximumPduSize)
+      messageList = try await controller.decodeMessages(from: messagePduData)
+    } catch {
+      guard let datagramController = controller as? any OcaControllerDatagramSemantics,
+            await datagramController.isOpen
+      else { throw error }
+      logger.info("ignoring datagram that cannot be decoded: \(error)", controller: controller)
+      return
+    }
     try await controller.handle(for: self, messageList: messageList)
   }
 
