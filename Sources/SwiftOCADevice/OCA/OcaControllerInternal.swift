@@ -187,14 +187,16 @@ package extension OcaControllerInternal {
     return response
   }
 
-  /// handle a list of messages, each after the command that its ticket waits for
+  /// handle a list of messages, waiting before each that has a ticket
   func handle(
     for endpoint: some OcaDeviceEndpointPrivate,
     messageList: OcaMessageList,
-    tickets: [Int: OcaCommandQueue.Ticket] = [:]
+    commandQueue: OcaCommandQueue? = nil,
+    tickets: [OcaCommandQueue.Ticket] = []
   ) async throws {
     // those not reached because a message was refused must not hold up the commands behind
-    defer { tickets.values.forEach { $0.finish() } }
+    var unfinished = tickets[...]
+    defer { unfinished.forEach { commandQueue?.finish($0) } }
 
     // Record transport activity before command execution: one slow command must
     // not make a controller look stale while later keepalives are being received.
@@ -206,14 +208,13 @@ package extension OcaControllerInternal {
     }
 
     var responses = [Ocp1Response]()
-    for (index, message) in messageList.messages.enumerated() {
-      let ticket = tickets[index]
-      await ticket?.wait()
+    for message in messageList.messages {
+      if let ticket = unfinished.first { await commandQueue?.wait(ticket) }
       // note for stream connections this will only throw for invalidMessageType
       if let response = try await _handle(for: endpoint, message: message) {
         responses.append(response)
       }
-      ticket?.finish()
+      if let ticket = unfinished.popFirst() { commandQueue?.finish(ticket) }
     }
 
     if messageList.responseRequired {
@@ -254,7 +255,12 @@ package extension OcaControllerInternal {
           let tickets = commandQueue.enqueue(messageList.messages)
           group.addTask { [weak self, weak endpoint] in
             guard let self, let endpoint else { return }
-            try? await handle(for: endpoint, messageList: messageList, tickets: tickets)
+            try? await handle(
+              for: endpoint,
+              messageList: messageList,
+              commandQueue: commandQueue,
+              tickets: tickets
+            )
           }
         }
       } catch Ocp1Error.notConnected {
