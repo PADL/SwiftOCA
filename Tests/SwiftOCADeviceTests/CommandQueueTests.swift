@@ -56,7 +56,7 @@ private actor LockHolder: OcaController {
 /// A controller's commands to an object are carried out in the order that they came, though
 /// their PDUs are handled at the same time.
 @OcaDevice
-final class CommandOrderTests: XCTestCase {
+final class CommandQueueTests: XCTestCase {
   private struct Harness {
     let device: OcaDevice
     let gain: HeldGain
@@ -97,15 +97,12 @@ final class CommandOrderTests: XCTestCase {
   }
 
   private func assertEventually(
-    _ what: String,
+    _ message: String,
     line: UInt = #line,
-    _ condition: () -> Bool
-  ) async throws {
-    for _ in 0..<200 {
-      if condition() { return }
-      try await Task.sleep(for: .milliseconds(10))
-    }
-    XCTFail(what, line: line)
+    _ condition: @escaping @OcaDevice () -> Bool
+  ) async {
+    let held = await waitUntil { await condition() }
+    XCTAssertTrue(held, message, line: line)
   }
 
   func testCommandsToAnObjectAreCarriedOutInOrder() async throws {
@@ -113,7 +110,7 @@ final class CommandOrderTests: XCTestCase {
     defer { h.endpointTask.cancel() }
 
     try await h.deliver(command(HeldGain.setGain, OcaDB(-1), on: h.gain))
-    try await assertEventually("the first command did not arrive") { h.gain.isHolding }
+    await assertEventually("the first command did not arrive") { h.gain.isHolding }
     try await h.deliver(
       command(HeldGain.setGain, OcaDB(-2), on: h.gain),
       command(HeldGain.setGain, OcaDB(-3), on: h.gain)
@@ -124,7 +121,7 @@ final class CommandOrderTests: XCTestCase {
     try await Task.sleep(for: .milliseconds(50))
     XCTAssertEqual(h.gain.values, [])
     h.gain.letGo()
-    try await assertEventually("not every command was carried out") { h.gain.values.count == 4 }
+    await assertEventually("not every command was carried out") { h.gain.values.count == 4 }
     XCTAssertEqual(h.gain.values, [-1, -2, -3, -4])
   }
 
@@ -135,17 +132,36 @@ final class CommandOrderTests: XCTestCase {
     XCTAssertEqual(mute.state, .muted)
 
     try await h.deliver(command(HeldGain.setGain, OcaDB(-1), on: h.gain))
-    try await assertEventually("the first command did not arrive") { h.gain.isHolding }
+    await assertEventually("the first command did not arrive") { h.gain.isHolding }
     try await h.deliver(command("4.2", OcaMuteState.unmuted, on: mute))
-    try await assertEventually("the mute waited for the gain") { mute.state == .unmuted }
+    await assertEventually("the mute waited for the gain") { mute.state == .unmuted }
     XCTAssertEqual(h.gain.values, [])
     h.gain.letGo()
   }
 
+  func testCommandsStayInOrderWhenTheConnectionIsCancelled() async throws {
+    let h = try await makeHarness()
+
+    try await h.deliver(command(HeldGain.setGain, OcaDB(-1), on: h.gain))
+    await assertEventually("the first command did not arrive") { h.gain.isHolding }
+    try await h.deliver(command(HeldGain.setGain, OcaDB(-2), on: h.gain))
+    try await h.deliver(command(HeldGain.setGain, OcaDB(-3), on: h.gain))
+    try await Task.sleep(for: .milliseconds(50))
+
+    h.endpointTask.cancel()
+    try await Task.sleep(for: .milliseconds(50))
+    XCTAssertEqual(h.gain.values, [])
+    h.gain.letGo()
+    await assertEventually("not every command was carried out") { h.gain.values.count == 3 }
+    XCTAssertEqual(h.gain.values, [-1, -2, -3])
+  }
+
+  /// Even from behind a command to an object that one after the `LockWait` is for.
   func testAWaitForALockCanBeAborted() async throws {
     let h = try await makeHarness()
     defer { h.endpointTask.cancel() }
     let lockManager = try await SwiftOCADevice.OcaLockManager(deviceDelegate: h.device)
+    let mute = try await SwiftOCADevice.OcaMute(role: "Mute", deviceDelegate: h.device)
     try await h.gain.setLockNoReadWrite(from: LockHolder())
 
     let wait = SwiftOCA.OcaLockManager.LockWaitParameters(
@@ -154,11 +170,15 @@ final class CommandOrderTests: XCTestCase {
       timeout: 30
     )
     let methods = SwiftOCA.OcaLockManager.Methods.self
-    try await h.deliver(command(methods.lockWait.methodID, wait, on: lockManager))
-    try await assertEventually("the wait did not begin") { lockManager.lockWaiterCount == 1 }
     try await h.deliver(
+      command(methods.lockWait.methodID, wait, on: lockManager),
+      command("4.2", OcaMuteState.unmuted, on: mute)
+    )
+    await assertEventually("the wait did not begin") { lockManager.lockWaiterCount == 1 }
+    try await h.deliver(
+      command("4.2", OcaMuteState.muted, on: mute),
       command(methods.abortWaits.methodID, h.gain.objectNumber, on: lockManager)
     )
-    try await assertEventually("the wait was not aborted") { lockManager.lockWaiterCount == 0 }
+    await assertEventually("the wait was not aborted") { lockManager.lockWaiterCount == 0 }
   }
 }

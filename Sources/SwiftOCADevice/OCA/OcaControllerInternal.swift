@@ -187,15 +187,14 @@ package extension OcaControllerInternal {
     return response
   }
 
-  /// handle a list of messages, each at its turn; a caller that waits for one list to be
-  /// handled before the next needs no turns
+  /// handle a list of messages, each after the command that its ticket waits for
   func handle(
     for endpoint: some OcaDeviceEndpointPrivate,
     messageList: OcaMessageList,
-    turns: [OcaCommandOrder.Turn?] = []
+    tickets: [Int: OcaCommandQueue.Ticket] = [:]
   ) async throws {
     // those not reached because a message was refused must not hold up the commands behind
-    defer { turns.forEach { $0?.finish() } }
+    defer { tickets.values.forEach { $0.finish() } }
 
     // Record transport activity before command execution: one slow command must
     // not make a controller look stale while later keepalives are being received.
@@ -208,13 +207,13 @@ package extension OcaControllerInternal {
 
     var responses = [Ocp1Response]()
     for (index, message) in messageList.messages.enumerated() {
-      let turn = turns.isEmpty ? nil : turns[index]
-      await turn?.wait()
+      let ticket = tickets[index]
+      await ticket?.wait()
       // note for stream connections this will only throw for invalidMessageType
       if let response = try await _handle(for: endpoint, message: message) {
         responses.append(response)
       }
-      turn?.finish()
+      ticket?.finish()
     }
 
     if messageList.responseRequired {
@@ -235,7 +234,7 @@ package extension OcaControllerInternal {
     // Errors from `messages` are caught inside the group, so that when the connection
     // ends the group waits for the commands still running rather than cancelling them.
     await withTaskGroup(of: Void.self) { group in
-      let order = OcaCommandOrder()
+      let commandQueue = OcaCommandQueue()
       var activePdus = 0
       do {
         for try await messageList in messages {
@@ -252,10 +251,10 @@ package extension OcaControllerInternal {
           }
           activePdus += 1
           // taken before there are tasks to overtake each other
-          let turns = order.join(messageList.messages)
+          let tickets = commandQueue.enqueue(messageList.messages)
           group.addTask { [weak self, weak endpoint] in
             guard let self, let endpoint else { return }
-            try? await handle(for: endpoint, messageList: messageList, turns: turns)
+            try? await handle(for: endpoint, messageList: messageList, tickets: tickets)
           }
         }
       } catch Ocp1Error.notConnected {
