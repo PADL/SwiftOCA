@@ -45,13 +45,13 @@ public enum OcaTimeDeliveryMechanism: OcaUint8, Codable, Sendable, CaseIterable 
   case ieee1588v2_1 = 7
   case ieee8021AS = 8 // gPTP
   case streamEndpoint = 9
-  case aes11 = 11
-  case terrestrialRadio = 12
-  case gps = 13
-  case galileo = 14
-  case glonass = 15
-  case beidou = 16
-  case inrss = 17
+  case aes11 = 10
+  case terrestrialRadio = 11
+  case gps = 12
+  case galileo = 13
+  case glonass = 14
+  case beidou = 15
+  case inrss = 16
   case expansionBase = 128
 }
 
