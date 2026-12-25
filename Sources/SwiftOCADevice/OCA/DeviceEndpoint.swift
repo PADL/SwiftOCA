@@ -97,7 +97,7 @@ extension OcaDeviceEndpointPrivate {
       guard let datagramController = controller as? any OcaControllerDatagramSemantics,
             await datagramController.isOpen
       else { throw error }
-      logger.info("ignoring datagram that cannot be decoded: \(error)", controller: controller)
+      logger.info("ignoring bad datagram: \(error)", controller: controller)
       return
     }
     try await controller.handle(for: self, messageList: messageList)
