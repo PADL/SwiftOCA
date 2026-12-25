@@ -207,11 +207,14 @@ package extension OcaControllerInternal {
       endpoint.traceMessage(message, controller: self, direction: .rx)
     }
 
-    var responses = [Ocp1Response]()
+    var responses = [Ocp1Message]()
+    if messageList.responseRequired { responses.reserveCapacity(messageList.messages.count) }
     for message in messageList.messages {
       if let ticket = unfinished.first { await commandQueue?.wait(ticket) }
       // note for stream connections this will only throw for invalidMessageType
-      if let response = try await _handle(for: endpoint, message: message) {
+      if let response = try await _handle(for: endpoint, message: message),
+         messageList.responseRequired
+      {
         responses.append(response)
       }
       if let ticket = unfinished.popFirst() { commandQueue?.finish(ticket) }

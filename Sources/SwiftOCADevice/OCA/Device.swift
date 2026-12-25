@@ -463,17 +463,18 @@ public actor OcaDevice {
 
   /// Parameters are only encoded for a recipient that asks for them: the event delegate on
   /// demand, and controllers only if one is subscribed to the emitter. Most property changes
-  /// have neither, e.g. every structural change made while a device builds its object tree.
+  /// have neither, e.g. every structural change made while a device builds its object tree,
+  /// so `makeParameters` is only called for one that does.
   private func _notifySubscribers(
     _ event: OcaEvent,
-    parameters: OcaEventParameters
+    parameters makeParameters: @autoclosure () -> OcaEventParameters
   ) async throws {
     // if we are using a custom device manager, it may set properties prior to the subscription
     // manager being initialized
     assert(deviceManager == nil || subscriptionManager != nil)
 
     if let eventDelegate {
-      await eventDelegate.onEvent(event, parameters: parameters)
+      await eventDelegate.onEvent(event, parameters: makeParameters())
     }
 
     guard let subscriptionManager else { return }
@@ -488,6 +489,7 @@ public actor OcaDevice {
       var subscribers = await subscriptionManager.subscribers(to: event.emitterONo)
       if state != .normal { subscribers.removeAll { !$0.controller.flags.contains(.isInternal) } }
       guard !subscribers.isEmpty else { return }
+      let parameters = makeParameters()
       let logger = logger
       if coalescingScopes > 0 || isSendingPendingNotifications {
         // pending until the scope ends; only lightweight notifications are sent now
@@ -511,20 +513,14 @@ public actor OcaDevice {
         }
         guard !subscribers.isEmpty else { return }
       }
+      if subscribers.count == 1 {
+        await subscribers[0].notify(event, parameters: parameters, logger: logger)
+        return
+      }
       await withDiscardingTaskGroup { group in
         for subscriber in subscribers {
           group.addTask {
-            do {
-              try await subscriber.controller.notify(
-                event,
-                parameters: parameters,
-                subscriptions: subscriber.subscriptions
-              )
-            } catch Ocp1Error.notConnected {
-              // a controller on its way out
-            } catch {
-              logger.warning("failed to notify \(subscriber.controller) of \(event): \(error)")
-            }
+            await subscriber.notify(event, parameters: parameters, logger: logger)
           }
         }
       }

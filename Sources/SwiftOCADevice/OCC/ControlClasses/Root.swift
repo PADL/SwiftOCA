@@ -195,10 +195,12 @@ open class OcaRoot: CustomStringConvertible, Codable, Sendable, _OcaObjectKeyPat
     case .getter:
       try decodeNullCommand(command)
       try await ensureReadable(by: controller, command: command)
-      // name the response's parameters after the property
+      // name the response's parameters after the property, for a protocol that has names
       return try await property.getResponse(
         for: controller,
-        names: property.responseNames(propertyName: method.2)
+        names: controller.controlProtocol == .ocp1
+          ? nil
+          : property.responseNames(propertyName: method.2)
       )
     case .setter:
       try await ensureWritable(by: controller, command: command)

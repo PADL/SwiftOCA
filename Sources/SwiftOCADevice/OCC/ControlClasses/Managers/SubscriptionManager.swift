@@ -19,6 +19,7 @@ import FoundationEssentials
 #else
 import Foundation
 #endif
+import Logging
 import SwiftOCA
 
 @OcaDeviceClass
@@ -53,6 +54,20 @@ public class OcaSubscriptionManager: OcaManager {
   struct Subscriber: Sendable {
     let controller: any OcaController
     let subscriptions: Set<OcaSubscriptionManagerSubscription>
+
+    func notify(
+      _ event: OcaEvent,
+      parameters: OcaEventParameters,
+      logger: Logger
+    ) async {
+      do {
+        try await controller.notify(event, parameters: parameters, subscriptions: subscriptions)
+      } catch Ocp1Error.notConnected {
+        // a controller on its way out
+      } catch {
+        logger.warning("failed to notify \(controller) of \(event): \(error)")
+      }
+    }
   }
 
   /// What is kept of a subscriber. The controller is not owned: one that has gone,

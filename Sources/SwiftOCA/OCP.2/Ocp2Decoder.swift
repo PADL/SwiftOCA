@@ -94,12 +94,8 @@ public struct Ocp2Decoder {
   }
 }
 
-final class Ocp2DecodingState {
+struct Ocp2DecodingState {
   let userInfo: [CodingUserInfoKey: Any]
-
-  init(userInfo: [CodingUserInfoKey: Any]) {
-    self.userInfo = userInfo
-  }
 
   func decode<T: Decodable>(
     _ type: T.Type,
