@@ -162,6 +162,17 @@ final class MatrixTests: XCTestCase {
     XCTAssertEqual(oNo, h.actuators[2][1].objectNumber)
   }
 
+  func testGetMemberOutsideTheMatrixIsRefused() async throws {
+    let h = try await makeHarness()
+    defer { Task { await h.tearDown() } }
+
+    for (x, y) in [(Self.columns, 0), (0, Self.rows), (Self.wildcard, Self.wildcard)] {
+      await XCTAssertThrowsStatus(.parameterOutOfRange) {
+        try await h.matrix.getMember(x: x, y: y)
+      }
+    }
+  }
+
   func testSetCurrentXYLocksTheMatrixButNotItsMembers() async throws {
     let h = try await makeHarness()
     defer { Task { await h.tearDown() } }

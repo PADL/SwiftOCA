@@ -477,6 +477,13 @@ final class SQLiteDatasetStorageProviderTests: XCTestCase {
     endpointTask.cancel()
   }
 
+  func testReadAndWritePartBounds() async throws {
+    let device = OcaDevice()
+    try await device.initializeDefaultObjects()
+    let provider = try OcaSQLiteDatasetStorageProvider(path: dbPath, deviceDelegate: device)
+    try await checkPartBounds(provider: provider)
+  }
+
   func testMaxDatasetSize() async throws {
     let device = OcaDevice()
     try await device.initializeDefaultObjects()

@@ -189,14 +189,9 @@ final class OcaSQLiteDataset: OcaDataset, @unchecked Sendable {
   ) async throws -> (OcaBoolean, OcaLongBlob) {
     let session: IOSessionData = try resolveIOSessionHandle(handle, controller: controller)
     let dataCount = OcaUint64(session.buffer.count)
-    guard position <= dataCount else {
-      throw Ocp1Error.datasetReadFailed
-    }
-    let start = Int(position)
-    let end = min(start + Int(partSize), session.buffer.count)
-    let part = session.buffer[start..<end]
-    let complete = OcaUint64(end) >= dataCount
-    return (complete, .init(part))
+    let range = try partRange(position: position, partSize: partSize, datasetSize: dataCount)
+    let complete = range.upperBound >= dataCount
+    return (complete, .init(session.buffer[range]))
   }
 
   override func write(
@@ -206,9 +201,7 @@ final class OcaSQLiteDataset: OcaDataset, @unchecked Sendable {
     from controller: OcaController?
   ) async throws {
     let session: IOSessionData = try resolveIOSessionHandle(handle, controller: controller)
-    guard position + OcaUint64(part.count) <= maxSize else {
-      throw Ocp1Error.arrayOrDataTooBig
-    }
+    try checkMaxSize(position: position, part: part)
     let start = Int(position)
     if start >= session.buffer.count {
       session.buffer.append(contentsOf: part)

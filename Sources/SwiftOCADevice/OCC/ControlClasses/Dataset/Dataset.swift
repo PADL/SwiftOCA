@@ -113,6 +113,26 @@ Sendable {
     )
   }
 
+  /// The bytes that a read returns: those asked for that are in the dataset.
+  func partRange(
+    position: OcaUint64,
+    partSize: OcaUint64,
+    datasetSize: OcaUint64
+  ) throws -> Range<Int> {
+    guard position <= datasetSize else {
+      throw Ocp1Error.datasetReadFailed
+    }
+    return Int(position)..<Int(position + min(partSize, datasetSize - position))
+  }
+
+  /// Throws if a write would end past `maxSize`, or past `Int.max`.
+  func checkMaxSize(position: OcaUint64, part: OcaLongBlob) throws {
+    let (end, overflow) = position.addingReportingOverflow(OcaUint64(part.count))
+    guard !overflow, end <= min(maxSize, OcaUint64(Int.max)) else {
+      throw Ocp1Error.arrayOrDataTooBig
+    }
+  }
+
   private var _nextIOSessionHandle: OcaIOSessionHandle = 1
 
   private struct IOSession {

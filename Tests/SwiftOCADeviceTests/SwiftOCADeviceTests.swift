@@ -778,6 +778,12 @@ final class HandleCommandArmTests: XCTestCase {
       _ = try await block.handleCommand(try command("3.8", index, on: block), from: controller)
       XCTFail("deleted a signal path that was gone")
     } catch Ocp1Error.status(.parameterOutOfRange) {}
+
+    block.signalPaths[.max] = path
+    do {
+      _ = try await block.handleCommand(command("3.7", path, on: block), from: controller)
+      XCTFail("added a signal path past the last index")
+    } catch Ocp1Error.status(.outOfMemory) {}
   }
 
   @OcaDevice

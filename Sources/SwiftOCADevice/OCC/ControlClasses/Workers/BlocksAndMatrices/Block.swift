@@ -151,7 +151,11 @@ open class OcaBlock<ActionObject: OcaRoot>: OcaWorker, OcaBlockContainer {
   public var signalPaths = OcaMap<OcaUint16, OcaSignalPath>()
 
   public func add(signalPath path: OcaSignalPath) async throws -> OcaUint16 {
-    let index: OcaUint16 = 1 + (signalPaths.keys.max() ?? 0)
+    let last = signalPaths.keys.max() ?? 0
+    guard last < .max else {
+      throw Ocp1Error.status(.outOfMemory)
+    }
+    let index = last + 1
     signalPaths[index] = path
     return index
   }
