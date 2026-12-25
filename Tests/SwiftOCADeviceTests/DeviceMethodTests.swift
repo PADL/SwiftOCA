@@ -97,6 +97,50 @@ final class DeviceMethodTests: XCTestCase {
   }
 
   @OcaDevice
+  func testRoleIsReadableOnlyByTheHolderOfATotalLock() async throws {
+    let device = OcaDevice()
+    try await device.initializeDefaultObjects()
+    let worker = try await SwiftOCADevice.OcaWorker(role: "Worker", deviceDelegate: device)
+    let holder = TestController()
+    let other = TestController()
+    let getRole = try command(OcaMethodID("1.5"), SwiftOCA.OcaRoot.Placeholder(), on: worker)
+    let getLockState = try command(OcaMethodID("1.7"), SwiftOCA.OcaRoot.Placeholder(), on: worker)
+
+    try await worker.setLockNoWrite(from: holder)
+    _ = try await worker.handleCommand(getRole, from: other)
+
+    try await worker.setLockNoReadWrite(from: holder)
+    _ = try await worker.handleCommand(getRole, from: holder)
+    _ = try await worker.handleCommand(getLockState, from: other)
+    do {
+      _ = try await worker.handleCommand(getRole, from: other)
+      XCTFail("told another controller the role of a totally locked object")
+    } catch Ocp1Error.status(.locked) {}
+    try await worker.unlock(from: holder)
+
+    // a lock on the device manager is one on every object
+    let manager = await device.deviceManager
+    let deviceManager = try XCTUnwrap(manager)
+    try await deviceManager.setLockNoReadWrite(from: holder)
+    do {
+      _ = try await worker.handleCommand(getRole, from: other)
+      XCTFail("told another controller the role of an object of a totally locked device")
+    } catch Ocp1Error.status(.locked) {}
+  }
+
+  /// The security manager refuses to be read without TLS, but is still found by its role.
+  @OcaDevice
+  func testTheSecurityManagersRoleIsReadableWithoutTLS() async throws {
+    let device = OcaDevice()
+    try await device.initializeDefaultObjects()
+    let manager = await device.securityManager
+    let securityManager = try XCTUnwrap(manager)
+    let getRole = try command(OcaMethodID("1.5"), SwiftOCA.OcaRoot.Placeholder(), on: securityManager)
+    let response = try await securityManager.handleCommand(getRole, from: TestController())
+    XCTAssertEqual(response.parameters.parameterCount, 1)
+  }
+
+  @OcaDevice
   func testAWrongParameterCountIsRefused() async throws {
     let worker: SwiftOCADevice.OcaWorker = try await makeWorker()
     // two parameters where GetPortName takes one

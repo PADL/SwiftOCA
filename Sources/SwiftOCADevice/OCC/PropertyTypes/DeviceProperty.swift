@@ -211,9 +211,10 @@ public struct OcaDeviceProperty<Value: Codable & Equatable & Sendable>:
     -> Ocp1Response
   {
     let value: Value = get()
-    // OCP.1 has no encoding for no value; OCP.2 has null
+    // OCP.1 has no encoding for no value; OCP.2 has null. To a controller, a property the
+    // device has no value for is one it does not implement.
     if isNil(value), controller.controlProtocol == .ocp1 {
-      throw Ocp1Error.status(.parameterOutOfRange)
+      throw Ocp1Error.status(.notImplemented)
     }
     return try controller.encodeResponse(value, names: names)
   }
