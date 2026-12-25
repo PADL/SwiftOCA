@@ -109,8 +109,11 @@ package final class OcaWriteQueue {
     drain = Task {
       while let next = backlog.popFirst() {
         backlogBytes -= next.bytes
-        // a failed write is the connection's to report; the ones behind it are tried
-        try? await serialised(isolation: isolation, next.body)
+        // Nothing cancels this task, so the write needs no shield from that. A failed write
+        // is the connection's to report; the ones behind it are tried.
+        await acquire(isolation: isolation)
+        try? await next.body()
+        release()
       }
       drain = nil
     }

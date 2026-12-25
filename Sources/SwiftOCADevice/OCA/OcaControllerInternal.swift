@@ -213,25 +213,27 @@ package extension OcaControllerInternal {
   private func execute(
     _ messageList: OcaMessageList,
     for endpoint: some OcaDeviceEndpointPrivate
-  ) async throws -> [Ocp1Response] {
+  ) async throws -> [Ocp1Message] {
     for message in messageList.messages {
       endpoint.traceMessage(message, controller: self, direction: .rx)
     }
 
-    let responses: [Ocp1Response?] = try await messageList.messages.asyncMap { @Sendable [
-      weak self,
-      weak endpoint
-    ] message in
+    var responses = [Ocp1Message]()
+    if messageList.responseRequired { responses.reserveCapacity(messageList.messages.count) }
+    for message in messageList.messages {
       // note for stream connections this will only throw for invalidMessageType
-      guard let self, let endpoint else { return nil }
-      return try await _handle(for: endpoint, message: message)
+      if let response = try await _handle(for: endpoint, message: message),
+         messageList.responseRequired
+      {
+        responses.append(response)
+      }
     }
-    return responses.compactMap { $0 }
+    return responses
   }
 
   private func respond(
     to messageList: OcaMessageList,
-    with responses: [Ocp1Response],
+    with responses: [Ocp1Message],
     for endpoint: some OcaDeviceEndpointPrivate
   ) async throws {
     if messageList.responseRequired {
@@ -254,7 +256,7 @@ package extension OcaControllerInternal {
     // ends the group waits for the commands still running rather than cancelling them.
     await withTaskGroup(of: Void.self) { group in
       var activePdus = 0
-      var lastOrderedPdu: Task<[Ocp1Response]?, Never>?
+      var lastOrderedPdu: Task<[Ocp1Message]?, Never>?
       do {
         for try await messageList in messages {
           if activePdus == OcaMaximumConcurrentPdus {
@@ -271,7 +273,7 @@ package extension OcaControllerInternal {
           activePdus += 1
           let isOrdered = messageList.isOrdered
           let previous = isOrdered ? lastOrderedPdu : nil
-          let pdu = Task<[Ocp1Response]?, Never> { [weak self, weak endpoint] in
+          let pdu = Task<[Ocp1Message]?, Never> { [weak self, weak endpoint] in
             // cancellation does not cut this short, so the order is kept then too
             _ = await previous?.value
             guard let self, let endpoint else { return nil }
