@@ -251,6 +251,10 @@ public extension OcaConnection {
     let subscriptions = eventSubscriptions.subscriptions
 
     Task {
+      if subscriptions.count == 1, let subscription = subscriptions.first {
+        try? await subscription.deliver(event, eventData)
+        return
+      }
       await withTaskGroup(of: Void.self, returning: Void.self) { taskGroup in
         for subscription in subscriptions {
           taskGroup.addTask {
