@@ -187,11 +187,17 @@ package extension OcaControllerInternal {
     return response
   }
 
-  /// handle a list of messages
+  /// handle a list of messages, waiting before each that has a ticket
   func handle(
     for endpoint: some OcaDeviceEndpointPrivate,
-    messageList: OcaMessageList
+    messageList: OcaMessageList,
+    commandQueue: OcaCommandQueue? = nil,
+    tickets: [OcaCommandQueue.Ticket] = []
   ) async throws {
+    // those not reached because a message was refused must not hold up the commands behind
+    var unfinished = tickets[...]
+    defer { unfinished.forEach { commandQueue?.finish($0) } }
+
     // Record transport activity before command execution: one slow command must
     // not make a controller look stale while later keepalives are being received.
     // The later of the two, so as not to end a suspension of expiry by the handler loop.
@@ -201,17 +207,17 @@ package extension OcaControllerInternal {
       endpoint.traceMessage(message, controller: self, direction: .rx)
     }
 
-    let responses: [Ocp1Response?] = try await messageList.messages.asyncMap { @Sendable [
-      weak self,
-      weak endpoint
-    ] message in
+    var responses = [Ocp1Response]()
+    for message in messageList.messages {
+      if let ticket = unfinished.first { await commandQueue?.wait(ticket) }
       // note for stream connections this will only throw for invalidMessageType
-      guard let self, let endpoint else { return nil }
-      return try await _handle(for: endpoint, message: message)
+      if let response = try await _handle(for: endpoint, message: message) {
+        responses.append(response)
+      }
+      if let ticket = unfinished.popFirst() { commandQueue?.finish(ticket) }
     }
 
     if messageList.responseRequired {
-      let responses = responses.compactMap { $0 }
       for response in responses {
         endpoint.traceMessage(response, controller: self, direction: .tx)
       }
@@ -229,6 +235,7 @@ package extension OcaControllerInternal {
     // Errors from `messages` are caught inside the group, so that when the connection
     // ends the group waits for the commands still running rather than cancelling them.
     await withTaskGroup(of: Void.self) { group in
+      let commandQueue = OcaCommandQueue()
       var activePdus = 0
       do {
         for try await messageList in messages {
@@ -244,9 +251,16 @@ package extension OcaControllerInternal {
             activePdus -= 1
           }
           activePdus += 1
+          // taken before there are tasks to overtake each other
+          let tickets = commandQueue.enqueue(messageList.messages)
           group.addTask { [weak self, weak endpoint] in
             guard let self, let endpoint else { return }
-            try? await handle(for: endpoint, messageList: messageList)
+            try? await handle(
+              for: endpoint,
+              messageList: messageList,
+              commandQueue: commandQueue,
+              tickets: tickets
+            )
           }
         }
       } catch Ocp1Error.notConnected {
