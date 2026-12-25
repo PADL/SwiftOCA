@@ -39,7 +39,7 @@ public class OcaSubscriptionManager: OcaManager {
       ),
     ]
   }
-  override open class var classVersion: OcaClassVersionNumber { 2 }
+  override open class var classVersion: OcaClassVersionNumber { 3 }
 
   @OcaDeviceProperty(propertyID: OcaPropertyID("3.1"))
   public var state: OcaSubscriptionManagerState = .normal
