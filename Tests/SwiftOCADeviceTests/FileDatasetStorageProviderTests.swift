@@ -615,6 +615,47 @@ final class FileDatasetStorageProviderTests: XCTestCase {
     endpointTask.cancel()
   }
 
+  @OcaDevice
+  func testAPatchHoldsTheDatasetsOfABlockOfOneClass() async throws {
+    let device = OcaDevice()
+    try await device.initializeDefaultObjects()
+    let provider = try OcaFileDatasetStorageProvider(basePath: basePath, deviceDelegate: device)
+    await device.setDatasetStorageProvider(provider)
+
+    let block = try await SwiftOCADevice.OcaBlock<SwiftOCADevice.OcaGain>(
+      objectNumber: 10000, role: "Gains", deviceDelegate: device
+    )
+    let gain = try await SwiftOCADevice.OcaGain(
+      objectNumber: 10001, role: "Gain", deviceDelegate: device, addToRootBlock: false
+    )
+    try await block.add(actionObject: gain)
+    gain.gain = OcaBoundedPropertyValue(value: -6, in: -60...10)
+
+    let datasetONo = try await provider.construct(
+      classID: SwiftOCADevice.OcaDataset.classID,
+      targetONo: block.objectNumber,
+      datasetONo: nil,
+      name: "gains",
+      type: OcaParamDatasetMimeType,
+      maxSize: .max,
+      initialContents: .init(),
+      controller: nil
+    )
+    let registeredManager = await device.deviceManager
+    let deviceManager = try XCTUnwrap(registeredManager)
+    let patchONo = try await deviceManager.storePatch(
+      patchDatasetONo: nil,
+      name: "patch",
+      paramDatasetONos: [datasetONo],
+      controller: nil,
+      createIfAbsent: true
+    )
+
+    gain.gain.value = 0
+    try await deviceManager.applyPatch(datasetONo: patchONo, controller: nil)
+    XCTAssertEqual(gain.gain.value, -6)
+  }
+
   func testReadAndWritePartBounds() async throws {
     let device = OcaDevice()
     try await device.initializeDefaultObjects()

@@ -150,10 +150,8 @@ public struct OcaBoundedDeviceProperty<
   #endif
 
   private func _validate(value: Value) throws {
-    // check it is in range
-    if value < storage.wrappedValue.minValue ||
-      value > storage.wrappedValue.maxValue
-    {
+    // NaN is neither below the range nor above it, but is not in it
+    guard storage.wrappedValue.range.contains(value) else {
       throw Ocp1Error.status(.parameterOutOfRange)
     }
   }
