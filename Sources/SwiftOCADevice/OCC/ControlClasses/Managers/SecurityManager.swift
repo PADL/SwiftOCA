@@ -32,10 +32,8 @@ open class OcaSecurityManager: OcaManager {
     3
   }
 
-  @OcaDeviceProperty(
-    propertyID: OcaPropertyID("3.1"),
-    getMethodID: OcaMethodID("3.1")
-  )
+  // the model has no method to read it: 3.1 is EnableControlSecurity
+  @OcaDeviceProperty(propertyID: OcaPropertyID("3.1"))
   public var secureControlData: OcaBoolean = false
 
   /// Mutex-backed so the OpenSSL PSK callback can read synchronously from
