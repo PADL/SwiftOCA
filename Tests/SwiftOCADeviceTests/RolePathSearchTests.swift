@@ -144,4 +144,34 @@ final class RolePathSearchTests: XCTestCase {
     // a path starts at the block searched, so cannot skip a level
     XCTAssertEqual(skipping, [])
   }
+
+  /// A manager has no label, but OCP.1 cannot leave out what a search asked for.
+  func testAnObjectWithoutALabelIsFoundWithAnEmptyOne() async throws {
+    let flags: OcaActionObjectSearchResultFlags = [.role, .label]
+    let search = SwiftOCA.OcaBlock.FindActionObjectsByRoleParameters(
+      searchName: "Manager",
+      nameComparisonType: .contains,
+      searchClassID: OcaClassID("1"),
+      resultFlags: flags
+    )
+    let response = try await device.handleCommand(
+      Ocp1Command(
+        targetONo: OcaRootBlockONo,
+        methodID: "3.17",
+        parameters: OcaParameters(
+          parameterCount: 4,
+          parameterData: Ocp1Encoder().encode(search)
+        )
+      ),
+      from: controller
+    )
+    var decoder = Ocp1Decoder()
+    decoder.userInfo = [OcaObjectSearchResult.FlagsUserInfoKey: flags]
+    let results = try decoder.decode(
+      [OcaObjectSearchResult].self,
+      from: response.parameters.parameterData
+    )
+    XCTAssertTrue(results.contains { $0.role == "SubscriptionManager" })
+    XCTAssertEqual(Set(results.map(\.label)), [""])
+  }
 }
