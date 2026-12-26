@@ -105,7 +105,7 @@ public struct OcaObjectSearchResult: Codable, Sendable {
     if searchResultFlags.contains(.oNo) {
       oNo = try container.decodeIfPresent(OcaONo.self, forKey: .oNo)
     } else {
-      oNo = OcaInvalidONo
+      oNo = nil
     }
     if searchResultFlags.contains(.classIdentification) {
       classIdentification = try container.decodeIfPresent(
