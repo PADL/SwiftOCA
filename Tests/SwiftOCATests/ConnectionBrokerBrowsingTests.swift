@@ -151,7 +151,8 @@ struct ConnectionBrokerBrowsingTests {
       }
     }
 
-    #expect(order == ["added Quick", "added Slow"])
+    // either can be the first to say that it has finished, once the gate is open
+    #expect(Set(order) == ["added Quick", "added Slow"])
   }
 
   @Test(.timeLimit(.minutes(1)))
