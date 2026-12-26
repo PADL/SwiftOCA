@@ -125,6 +125,25 @@ final class MalformedPduTests: XCTestCase {
     )
   }
 
+  /// Some events have no data, so a notification may end after its type, but not before.
+  func testNotification2MayHaveNoEventData() throws {
+    let event = OcaEvent(emitterONo: 5000, eventID: OcaEventID("4.1"))
+    let notification = Ocp1Notification2(event: event, notificationType: .event, data: Data())
+    let encoded = try OcaConnection.encodeOcp1MessagePdu([notification], type: .ocaNtf2)
+    let (_, messages) = try OcaConnection.decodeOcp1MessagePdu(from: encoded)
+    let decoded = try XCTUnwrap(messages.first as? Ocp1Notification2)
+    XCTAssertEqual(decoded.event, event)
+    XCTAssertTrue(decoded.data.isEmpty)
+
+    let size = UInt32(12)
+    let truncated = withUnsafeBytes(of: size.bigEndian) { Array($0) } +
+      [UInt8](repeating: 0, count: 8)
+    assertThrows(
+      pdu(type: .ocaNtf2, messageCount: 1, body: truncated),
+      "a notification without its type must throw"
+    )
+  }
+
   /// A declared message size smaller than the size field itself would otherwise
   /// leave the cursor stationary and spin.
   func testMessageSizeSmallerThanSizeField() {
