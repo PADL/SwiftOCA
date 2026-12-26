@@ -24,10 +24,8 @@ open class OcaSecurityManager: OcaManager, @unchecked Sendable {
     3
   }
 
-  @OcaProperty(
-    propertyID: OcaPropertyID("3.1"),
-    getMethodID: OcaMethodID("3.1")
-  )
+  // the model has no method to read it: 3.1 is EnableControlSecurity
+  @OcaProperty(propertyID: OcaPropertyID("3.1"))
   public var secureControlData: OcaProperty<OcaBoolean>.PropertyValue
 
   public convenience init() {
