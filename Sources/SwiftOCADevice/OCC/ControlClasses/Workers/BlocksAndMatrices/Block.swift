@@ -955,8 +955,9 @@ private extension OcaRoot {
     if resultFlags.contains(.role) {
       role = self.role
     }
-    if resultFlags.contains(.label), let worker = self as? OcaLabelRepresentable {
-      label = worker.label
+    if resultFlags.contains(.label) {
+      // OCP.1 has no way to leave it out, and a controller would take what follows for it
+      label = (self as? OcaLabelRepresentable)?.label ?? ""
     }
 
     return OcaObjectSearchResult(
