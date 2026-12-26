@@ -130,6 +130,8 @@ public class OcaClassRegistry {
 
     // datasets
     try register(OcaDataset.self)
+    try register(OcaLog.self)
+    try register(OcaDatasetWorker.self)
     try register(OcaMediaRecorderPlayer.self)
 
     // actuators
