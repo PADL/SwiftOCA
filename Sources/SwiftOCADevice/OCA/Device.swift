@@ -120,6 +120,15 @@ public protocol OcaDeviceEventDelegate: AnyObject, Sendable {
   func onControllerExpiry(_ controller: OcaController) async
 }
 
+/// Answers the commands sent to a device in place of the device's own objects, as a proxy
+/// for another device does.
+package protocol OcaCommandForwarder: AnyObject, Sendable {
+  func forward(_ command: Ocp1Command, from controller: any OcaController) async -> Ocp1Response
+
+  /// The controller has gone, and what is held for it can be let go.
+  func didExpire(controller: any OcaController) async
+}
+
 @globalActor
 public actor OcaDevice {
   public nonisolated static let DefaultTimeout = Duration.seconds(5)
@@ -156,6 +165,7 @@ public actor OcaDevice {
   private var pendingNotifications = OcaPendingNotifications()
 
   weak var eventDelegate: OcaDeviceEventDelegate?
+  private var commandForwarder: (any OcaCommandForwarder)?
   #if NonEmbeddedBuild
   weak var datasetStorageProvider: OcaDatasetStorageProvider?
   #endif
@@ -195,6 +205,12 @@ public actor OcaDevice {
     for object in objects.values.sorted(by: { $0.objectNumber < $1.objectNumber }) {
       await _addManagerDescriptor(for: object)
     }
+  }
+
+  /// Has `commandForwarder` answer every command from here on. The device keeps it, as its own
+  /// objects are not to answer once it is gone.
+  package func set(commandForwarder: any OcaCommandForwarder) {
+    self.commandForwarder = commandForwarder
   }
 
   public func add(endpoint: OcaDeviceEndpoint) async throws {
@@ -243,6 +259,7 @@ public actor OcaDevice {
     }
     #endif
     await unlockAll(controller: controller)
+    await commandForwarder?.didExpire(controller: controller)
   }
 
   public func register(object: some OcaRoot, addToRootBlock: Bool = true) async throws {
@@ -343,6 +360,10 @@ public actor OcaDevice {
     _ command: Ocp1Command,
     from controller: any OcaController
   ) async -> Ocp1Response {
+    if let commandForwarder {
+      return await commandForwarder.forward(command, from: controller)
+    }
+
     let object = objects[command.targetONo]
 
     do {

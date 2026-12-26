@@ -75,6 +75,13 @@ public class OcaClassRegistry {
     return type
   }
 
+  /// The class registered for `classIdentification`, or for its nearest ancestor that has one.
+  package func type(
+    for classIdentification: OcaClassIdentification
+  ) throws -> OcaRoot.Type {
+    try match(classIdentification: classIdentification)
+  }
+
   func assign<T: OcaRoot>(
     classIdentification: OcaClassIdentification,
     objectNumber: OcaONo

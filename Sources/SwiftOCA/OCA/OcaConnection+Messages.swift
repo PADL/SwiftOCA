@@ -42,6 +42,15 @@ extension OcaConnection {
   /// `command.handle` is assigned here, replacing whatever the caller set:
   /// only the connection knows which handles are in flight.
   public func sendCommandRrq(_ command: consuming Ocp1Command) async throws -> Ocp1Response {
+    try await sendCommandRrq(command, allowing: .zero)
+  }
+
+  /// Waits for the response for as long as `extraTime` beyond the connection's timeout, for a
+  /// command that the device may itself take that long to carry out.
+  package func sendCommandRrq(
+    _ command: consuming Ocp1Command,
+    allowing extraTime: Duration
+  ) async throws -> Ocp1Response {
     guard let monitor else {
       throw Ocp1Error.notConnected
     }
@@ -54,7 +63,7 @@ extension OcaConnection {
     // the connection's timer rather than a sleep of our own, which the runtime would keep
     // for the whole timeout after the response arrived
     return try await monitor.deadlines.withThrowingTimeout(
-      of: responseTimeout,
+      of: responseTimeout + extraTime,
       operation: { [self] in
         try await sendMessage(request, type: .ocaCmdRrq)
         return try await monitor.response(for: handle)
