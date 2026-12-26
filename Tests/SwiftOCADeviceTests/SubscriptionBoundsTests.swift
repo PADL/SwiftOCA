@@ -21,6 +21,7 @@ import Foundation
 #endif
 @testable @_spi(SwiftOCAPrivate) import SwiftOCA
 @testable @_spi(SwiftOCAPrivate) import SwiftOCADevice
+import Synchronization
 import XCTest
 
 /// A controller that takes lightweight notifications, and drops every message.
@@ -256,6 +257,46 @@ final class SubscriptionBoundsTests: XCTestCase {
     await manager.removeSubscription(second, for: controller)
     held = await manager.subscribers(to: 7001).flatMap(\.subscriptions)
     XCTAssertEqual(held, [])
+  }
+
+  /// An event with no data, which a controller with an EV2 subscription receives as a
+  /// notification that ends after its type, does not end the controller's session.
+  func testAnEventWithoutDataKeepsTheConnection() async throws {
+    let device = OcaDevice()
+    try await device.initializeDefaultObjects()
+    let endpoint = try await OcaLocalDeviceEndpoint(device: device)
+    let endpointTask = Task { do { try await endpoint.run() } catch {} }
+    defer { endpointTask.cancel() }
+    let connection = await OcaLocalConnection(endpoint)
+    try await connection.connect()
+
+    let sensor = try await SwiftOCADevice.OcaIdentificationSensor(
+      role: "Identify",
+      deviceDelegate: device
+    )
+    let identify = OcaEvent(
+      emitterONo: sensor.objectNumber,
+      eventID: SwiftOCA.OcaIdentificationSensor.identifyEventID
+    )
+    let received = Mutex(0)
+    // the client subscribes by EV1 so as to be called back; ask for EV2 as well
+    _ = try await connection.addSubscription(event: identify) { _, _ in
+      received.withLock { $0 += 1 }
+    }
+    try await connection.subscriptionManager.addSubscription2(
+      event: identify,
+      notificationDeliveryMode: .normal,
+      destinationInformation: OcaNetworkAddress()
+    )
+
+    try await sensor.identify()
+    let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+    while received.withLock({ $0 }) < 2, ContinuousClock.now < deadline {
+      try await Task.sleep(for: .milliseconds(5))
+    }
+    XCTAssertEqual(received.withLock { $0 }, 2)
+    _ = try await connection.deviceManager.getClassIdentification()
+    try await connection.disconnect()
   }
 
   func testAnObjectsSubscriptionsGoWithIt() async throws {
