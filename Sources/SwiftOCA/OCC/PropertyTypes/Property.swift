@@ -299,12 +299,17 @@ public struct OcaProperty<Value: Codable & Sendable>: Codable, Sendable,
   /// from the getter's response (`Message` out, `Text` in); `nil` uses `ocp2GetName`.
   public let ocp2SetName: String?
 
+  /// The AES70-2A names of a record's fields, where they differ from the Swift ones. The
+  /// getter's response has all of them, and the setter's parameters the first of them.
+  private let ocp2FieldNames: [String]?
+
   init(
     propertyID: OcaPropertyID,
     getMethodID: OcaMethodID?,
     setMethodID: OcaMethodID?,
     ocp2GetName: String? = nil,
     ocp2SetName: String? = nil,
+    ocp2FieldNames: [String]? = nil,
     setValueTransformer: SetValueTransformer?
   ) {
     self.propertyID = propertyID
@@ -312,6 +317,7 @@ public struct OcaProperty<Value: Codable & Sendable>: Codable, Sendable,
     self.setMethodID = setMethodID
     self.ocp2GetName = ocp2GetName
     self.ocp2SetName = ocp2SetName
+    self.ocp2FieldNames = ocp2FieldNames
     subject = AsyncCurrentValueSubject(PropertyValue.initial)
     self.setValueTransformer = setValueTransformer
   }
@@ -420,6 +426,9 @@ public struct OcaProperty<Value: Codable & Sendable>: Codable, Sendable,
   /// OCP.2 names for the getter's response: the property's getter name, or for a
   /// bounded value the `Gain`, `minGain`, `maxGain` triple.
   public func _ocp2ResponseNames(_ object: OcaRoot) -> [String]? {
+    if let ocp2FieldNames {
+      return ocp2FieldNames
+    }
     guard let getName = _ocp2GetName(object) else { return nil }
     if Value.self is any OcaBoundedPropertyValueRepresentable.Type {
       return Ocp2Naming.boundedWireNames(getName)
@@ -442,7 +451,7 @@ public struct OcaProperty<Value: Codable & Sendable>: Codable, Sendable,
     }
 
     // on OCP.2 the parameter carries the setter's model name
-    let parameterNames = _ocp2SetNameIfNeeded(object).map { [$0] }
+    let parameterNames = ocp2FieldNames ?? _ocp2SetNameIfNeeded(object).map { [$0] }
 
     // setters need to support variable parameter counts
     if try await object.isSubscribed {

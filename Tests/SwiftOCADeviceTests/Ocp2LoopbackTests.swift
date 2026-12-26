@@ -57,9 +57,6 @@ final class Ocp2LoopbackTests: XCTestCase {
       )
     )
 
-    // `size` is deliberately not exercised: OcaMatrix.GetSize returns the model's
-    // six-field MatrixSize while the client property is a two-field vector, which is
-    // a structural divergence from AES70-2A rather than a naming one.
     // both directions must name the OCP.2 parameters after the vector's own fields
     // (X, Y), not after some other property the storage borrowed an ID from
     let xy = try await matrix.$currentXY._getValue(matrix, flags: [])
@@ -72,6 +69,54 @@ final class Ocp2LoopbackTests: XCTestCase {
     let updated = try await matrix.$currentXY._getValue(matrix, flags: [])
     XCTAssertEqual(updated.x, 1)
     XCTAssertEqual(updated.y, 1)
+  }
+
+  /// Keeps the names of SetSize's parameters, which no device class of ours implements.
+  private final class ResizableMatrix: SwiftOCADevice.OcaMatrix<SwiftOCADevice.OcaRoot> {
+    var setSizeNames: Set<String>?
+
+    override func handleCommand(
+      _ command: Ocp1Command,
+      from controller: any OcaController
+    ) async throws -> Ocp1Response {
+      guard command.methodID == OcaMethodID("3.4") else {
+        return try await super.handleCommand(command, from: controller)
+      }
+      setSizeNames = command.parameters.ocp2Parameters.map { Set($0.keys) }
+      return Ocp1Response()
+    }
+  }
+
+  /// A matrix's size and its bounds have the model's names, not those of the record's fields
+  /// nor that of a property whose ID the storage borrowed.
+  func testMatrixSizeHasTheModelsNamesOverOcp2() async throws {
+    let harness = try await makeHarness()
+    defer { Task { await harness.tearDown() } }
+
+    let matrixONo: OcaONo = 0x0001_0210
+    let deviceMatrix = try await ResizableMatrix(
+      rows: 4,
+      columns: 2,
+      objectNumber: matrixONo,
+      role: "Matrix",
+      deviceDelegate: harness.device,
+      addToRootBlock: true
+    )
+    let matrix: SwiftOCA.OcaMatrix = try await harness.connection.resolve(
+      object: OcaObjectIdentification(
+        oNo: matrixONo,
+        classIdentification: SwiftOCA.OcaMatrix.classIdentification
+      )
+    )
+
+    var size = try await matrix.$size._getValue(matrix, flags: [])
+    XCTAssertEqual([size.x, size.minX, size.maxX], [2, 2, 2])
+    XCTAssertEqual([size.y, size.minY, size.maxY], [4, 4, 4])
+
+    size.x = 3
+    try await matrix.$size._setValue(matrix, size)
+    let names = await deviceMatrix.setSizeNames
+    XCTAssertEqual(names, ["xSize", "ySize"])
   }
 
   private func makeHarness(

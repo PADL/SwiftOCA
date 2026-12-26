@@ -299,19 +299,25 @@ public struct OcaBoundedVectorProperty<
     self.yPropertyID = yPropertyID
     self.getMethodID = getMethodID
     self.setMethodID = setMethodID
-    // the bounds are read-only, so the setter sends the pair alone
+    // As in OcaVectorProperty, the storage has no property ID of its own. The bounds are
+    // read-only, so the setter sends the pair alone.
     _storage = OcaProperty(
-      propertyID: OcaPropertyID("1.1"),
+      propertyID: OcaPropertyID("0.0"),
       getMethodID: getMethodID,
       setMethodID: setMethodID,
+      ocp2FieldNames: Self.ocp2FieldNames,
       setValueTransformer: { $1.vector }
     )
   }
 
   /// AES70-2 names the size parameters, and the device answers with those names; the
   /// record's own fields would derive `X` and `MinX`, which no conforming peer sends.
-  public func _ocp2ResponseNames(_ object: OcaRoot) -> [String]? {
+  private static var ocp2FieldNames: [String] {
     ["xSize", "ySize", "minXSize", "maxXSize", "minYSize", "maxYSize"]
+  }
+
+  public func _ocp2ResponseNames(_ object: OcaRoot) -> [String]? {
+    Self.ocp2FieldNames
   }
 
   public func _ocp2GetName(_ object: OcaRoot) -> String? {
