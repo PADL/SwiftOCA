@@ -62,6 +62,11 @@ public struct OcaActionObjectSearchResultFlags: OptionSet, Codable, Sendable {
   }
 }
 
+/// The parameters of a search, whose result has only the fields that `resultFlags` asks for.
+package protocol OcaObjectSearchParameters {
+  var resultFlags: OcaActionObjectSearchResultFlags { get }
+}
+
 public struct OcaObjectSearchResult: Codable, Sendable {
   public let oNo: OcaONo?
   public let classIdentification: OcaClassIdentification?
@@ -91,7 +96,7 @@ public struct OcaObjectSearchResult: Codable, Sendable {
     case label
   }
 
-  static var FlagsUserInfoKey: CodingUserInfoKey {
+  package static var FlagsUserInfoKey: CodingUserInfoKey {
     CodingUserInfoKey(rawValue: "com.padl.SwiftOCA.FlagsUserInfoKey")!
   }
 

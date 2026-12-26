@@ -26,6 +26,12 @@ open class OcaCounterNotifier: OcaAgent, @unchecked Sendable {
 
   public static let counterUpdateEventID = OcaEventID(defLevel: 3, eventIndex: 1)
 
+  override open class var eventDataTypes: [OcaEventID: any (Codable & Sendable).Type] {
+    super.eventDataTypes.merging([
+      counterUpdateEventID: OcaCounterUpdateEventData.self,
+    ]) { _, new in new }
+  }
+
   @OcaProperty(
     propertyID: OcaPropertyID("3.1"),
     getMethodID: OcaMethodID("3.2"),

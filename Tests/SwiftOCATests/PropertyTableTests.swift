@@ -30,6 +30,9 @@ private final class IsolatedGain: SwiftOCA.OcaActuator, @unchecked Sendable {
     setMethodID: OcaMethodID("4.2")
   )
   var gain: OcaBoundedProperty<OcaDB>.PropertyValue
+
+  @OcaMethod("4.3", name: "Nudge", parameterNames: ["By"])
+  func nudge(by: OcaDB) async throws
 }
 
 final class PropertyTableTests: XCTestCase {
@@ -42,6 +45,14 @@ final class PropertyTableTests: XCTestCase {
     let getReading = SwiftOCA.OcaLevelSensor.Methods.getReading.erased
     XCTAssertEqual(getReading.resultTypeNames, ["OcaDB"])
     XCTAssertNil(getReading.parameterTypeNames)
+  }
+
+  func testAClassListsItsMethodsAfterItsParents() {
+    let names = SwiftOCA.OcaBlock.methodDescriptors.map(\.name)
+    XCTAssertEqual(names.first, "GetLockable")
+    XCTAssertEqual(names.filter { $0 == "GetPath" }.count, 1)
+    XCTAssertTrue(names.contains("GetActionObjects"))
+    XCTAssertEqual(IsolatedGain.methodDescriptors.last?.name, "Nudge")
   }
 
   @OcaConnectionActor

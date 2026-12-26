@@ -137,6 +137,20 @@ public struct OcaVectorProperty<
     )
   }
 
+  @_spi(SwiftOCAPrivate)
+  public var _wireTypes: OcaPropertyWireTypes {
+    OcaPropertyWireTypes(
+      get: OcaVector2D<Value>.self,
+      set: OcaVector2D<Value>.self,
+      event: Value.self
+    )
+  }
+
+  // the vector's fields name themselves; `_ocp2GetName` is for the JSON export
+  public func _ocp2SetNames(_ object: OcaRoot) -> [String]? {
+    nil
+  }
+
   public func _ocp2GetName(_ object: OcaRoot) -> String? {
     if let ocp2GetName = _storage.ocp2GetName { return ocp2GetName }
     guard let name = object.propertyName(for: xPropertyID) else { return nil }
@@ -144,7 +158,7 @@ public struct OcaVectorProperty<
   }
 
   public func _ocp2ResponseNames(_ object: OcaRoot) -> [String]? {
-    _ocp2GetName(object).map { [$0] }
+    nil
   }
 
   public static subscript<T: OcaRoot>(
@@ -318,6 +332,19 @@ public struct OcaBoundedVectorProperty<
 
   public func _ocp2ResponseNames(_ object: OcaRoot) -> [String]? {
     Self.ocp2FieldNames
+  }
+
+  @_spi(SwiftOCAPrivate)
+  public var _wireTypes: OcaPropertyWireTypes {
+    OcaPropertyWireTypes(
+      get: OcaBoundedVector2D<Value>.self,
+      set: OcaVector2D<Value>.self,
+      event: Value.self
+    )
+  }
+
+  public func _ocp2SetNames(_ object: OcaRoot) -> [String]? {
+    Array(Self.ocp2FieldNames.prefix(2))
   }
 
   public func _ocp2GetName(_ object: OcaRoot) -> String? {

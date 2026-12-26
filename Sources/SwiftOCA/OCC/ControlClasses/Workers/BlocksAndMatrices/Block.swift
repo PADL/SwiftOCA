@@ -279,7 +279,7 @@ Sendable {
     }
   }
 
-  public struct FindActionObjectsByRoleParameters: OcaParametersReflectable {
+  public struct FindActionObjectsByRoleParameters: OcaParametersReflectable, OcaObjectSearchParameters {
     public let searchName: OcaString
     public let nameComparisonType: OcaStringComparisonType
     public let searchClassID: OcaClassID
@@ -363,7 +363,7 @@ Sendable {
     )
   }
 
-  public struct FindActionObjectsByPathParameters: OcaParametersReflectable {
+  public struct FindActionObjectsByPathParameters: OcaParametersReflectable, OcaObjectSearchParameters {
     public let searchPath: OcaNamePath
     public let resultFlags: OcaActionObjectSearchResultFlags
 

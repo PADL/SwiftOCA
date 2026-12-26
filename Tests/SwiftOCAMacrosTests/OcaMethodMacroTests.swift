@@ -62,6 +62,12 @@ private let macros: [String: any Macro.Type] = [
             public static let setPortName =
               OcaMethodDescriptor<SetPortNameParameters, Void>("2.7", name: "SetPortName", parameterNames: ["ID", "Name"])
           }
+
+          override open class var methodDescriptors: [OcaAnyMethodDescriptor] {
+            var methods = super.methodDescriptors
+            methods += [Methods.getPath.erased, Methods.deletePort.erased, Methods.setPortName.erased]
+            return methods
+          }
       }
       """,
       macros: macros
@@ -96,6 +102,12 @@ private let macros: [String: any Macro.Type] = [
             }
             public static let setRoute =
               OcaMethodDescriptor<SetRouteParameters, OcaUint16>("3.1", name: "SetRoute", resultNames: ["Previous"], parameterTypeNames: ["OcaUint16", "OcaUint16"], resultTypeNames: ["OcaUint16"])
+          }
+
+          override public class var methodDescriptors: [OcaAnyMethodDescriptor] {
+            var methods = super.methodDescriptors
+            methods += [Methods.setRoute.erased]
+            return methods
           }
       }
       """,
@@ -135,6 +147,12 @@ private let macros: [String: any Macro.Type] = [
             static let find =
               OcaMethodDescriptor<OcaString, [OcaObjectSearchResult]>("3.17", name: "Find", parameterTypeNames: ["OcaString"])
           }
+
+          override class var methodDescriptors: [OcaAnyMethodDescriptor] {
+            var methods = super.methodDescriptors
+            methods += [Methods.setTransferFunction.erased, Methods.find.erased]
+            return methods
+          }
       }
       """,
       macros: macros
@@ -173,6 +191,15 @@ private let macros: [String: any Macro.Type] = [
             public static let applyPatch =
               OcaMethodDescriptor<OcaONo, Void>("3.2", name: "ApplyPatch", parameterNames: ["ONo"], parameterTypeNames: ["OcaONo"])
             #endif
+          }
+
+          override open class var methodDescriptors: [OcaAnyMethodDescriptor] {
+            var methods = super.methodDescriptors
+            methods += [Methods.reset.erased]
+            #if NonEmbeddedBuild
+            methods += [Methods.applyPatch.erased]
+            #endif
+            return methods
           }
       }
       """,

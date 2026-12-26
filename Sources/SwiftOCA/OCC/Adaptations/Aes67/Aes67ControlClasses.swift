@@ -220,6 +220,13 @@ open class Aes67StreamEndpointRegistry: OcaAgent, @unchecked Sendable {
   public static let registryChangedEventID = OcaEventID(defLevel: 3, eventIndex: 1)
   public static let registryRebuiltEventID = OcaEventID(defLevel: 3, eventIndex: 2)
 
+  override open class var eventDataTypes: [OcaEventID: any (Codable & Sendable).Type] {
+    super.eventDataTypes.merging([
+      registryChangedEventID: Aes67RegistryChangedEventData.self,
+      registryRebuiltEventID: Aes67RegistryRebuiltEventData.self,
+    ]) { _, new in new }
+  }
+
   @OcaProperty(
     propertyID: OcaPropertyID("3.1"),
     getMethodID: OcaMethodID("3.1")

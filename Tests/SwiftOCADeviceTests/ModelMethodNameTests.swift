@@ -120,11 +120,11 @@ final class ModelMethodNameTests: XCTestCase {
   }
 
   /// Every client descriptor has a method of the model's spelling in its class.
-  func testClientMethodsAreSpelledAsTheModel() throws {
+  func testClientMethodsAreSpelledAsTheModel() async throws {
     let signatures = try Self.signatures(under: Self.sources.appendingPathComponent("SwiftOCA"))
     var failures = [String]()
     var checked = 0
-    for (type, descriptors) in ClientMethodDescriptors.all {
+    for (type, descriptors) in await ClientMethodDescriptors.all() {
       let owner = Self.className(type)
       for (_, descriptor) in descriptors {
         checked += 1
@@ -149,12 +149,12 @@ final class ModelMethodNameTests: XCTestCase {
 
   /// Every `@OcaDeviceMethod(descriptor)` site implements the method under the model's
   /// spelling plus `from controller`.
-  func testDeviceMethodsAreSpelledAsTheModel() throws {
+  func testDeviceMethodsAreSpelledAsTheModel() async throws {
     let device = Self.sources.appendingPathComponent("SwiftOCADevice")
     let signatures = try Self.signatures(under: device)
     let sites = try Self.deviceMethodSites(under: device)
     XCTAssertFalse(Self.swiftFiles(under: device).isEmpty, "no sources under \(device.path)")
-    let descriptors = Dictionary(uniqueKeysWithValues: ClientMethodDescriptors.all.map { type, entries in
+    let descriptors = await Dictionary(uniqueKeysWithValues: ClientMethodDescriptors.all().map { type, entries in
       (Self.className(type), Dictionary(uniqueKeysWithValues: entries.map { ($0.name, $0.descriptor) }))
     })
     var failures = [String]()
