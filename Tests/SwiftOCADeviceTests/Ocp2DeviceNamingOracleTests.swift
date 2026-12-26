@@ -197,7 +197,7 @@ final class Ocp2DeviceNamingOracleTests: XCTestCase {
   /// Every `OcaMethodDescriptor` a client class declares, judged as the device tables
   /// are: the name for the ID, the parameter names in order, the result names. Here
   /// rather than in SwiftOCATests because the sweep beside it needs the device module.
-  func testMethodDescriptorsAgainstModel() throws {
+  func testMethodDescriptorsAgainstModel() async throws {
     guard let path = ProcessInfo.processInfo.environment["AES70_2_XMI"] else {
       throw XCTSkip("set AES70_2_XMI to the AES70-2 XMI file to run the naming oracle")
     }
@@ -210,7 +210,7 @@ final class Ocp2DeviceNamingOracleTests: XCTestCase {
 
     var deviations = Set<String>()
     var checked = 0
-    for (type, descriptors) in ClientMethodDescriptors.all {
+    for (type, descriptors) in await ClientMethodDescriptors.all() {
       let classID = type.classIdentification.classID
       for (name, method) in descriptors {
         let key = "\(classID)/\(method.methodID)"

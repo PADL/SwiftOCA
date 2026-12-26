@@ -21,15 +21,15 @@ import Foundation
 import XCTest
 
 final class ClientMethodDescriptorTests: XCTestCase {
-  /// `ClientMethodDescriptors.all` names every `@OcaMethod` and `@OcaMethodDescriptor`
+  /// `ClientMethodDescriptors.all()` names every `@OcaMethod` and `@OcaMethodDescriptor`
   /// method in the client sources, found here by reading them.
-  func testListsEveryDescriptor() throws {
+  func testListsEveryDescriptor() async throws {
     let sources = URL(fileURLWithPath: #filePath)
       .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
       .appendingPathComponent("Sources/SwiftOCA")
     XCTAssertTrue(FileManager.default.fileExists(atPath: sources.path), "no \(sources.path)")
     let declared = try Self.declaredDescriptors(under: sources)
-    let listed = Set(ClientMethodDescriptors.all.flatMap { type, descriptors in
+    let listed = await Set(ClientMethodDescriptors.all().flatMap { type, descriptors in
       descriptors.map { "\(type).\($0.name)" }
     })
     XCTAssertEqual(declared.subtracting(listed).sorted(), [], "declared but not listed")
@@ -42,8 +42,8 @@ final class ClientMethodDescriptorTests: XCTestCase {
   func testEveryDeviceMethodIsAClientDescriptor() async throws {
     // SetResetKey's key is a 16-tuple, which no descriptor type stands for
     let deviceOnly: Set<String> = ["OcaDeviceManager.3.14"]
-    let client = Dictionary(
-      uniqueKeysWithValues: ClientMethodDescriptors.all.map { (Self.className($0.type), $0.descriptors) }
+    let client = await Dictionary(
+      uniqueKeysWithValues: ClientMethodDescriptors.all().map { (Self.className($0.type), $0.descriptors) }
     )
     var checked = 0
     var missing = [String]()

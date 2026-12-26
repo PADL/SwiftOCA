@@ -64,43 +64,65 @@ private extension OcaRoot {
     parameterNames: [String]? = nil,
     userInfo: [CodingUserInfoKey: Any]? = nil
   ) throws -> OcaParameters {
-    switch _controlProtocol {
+    try OcaParameters(
+      encoding: parameters,
+      format: _controlProtocol.parameterFormat,
+      parameterCount: parameterCount,
+      parameterNames: parameterNames,
+      userInfo: userInfo
+    )
+  }
+}
+
+package extension OcaParameters {
+  /// `parameters` encoded in `format`. `parameterNames` is as for
+  /// `Ocp2Encoder.encodeParameters`, and ignored on OCP.1.
+  init(
+    encoding parameters: some Encodable,
+    format: OcaParameterFormat,
+    parameterCount: OcaUint8? = nil,
+    parameterNames: [String]? = nil,
+    userInfo: [CodingUserInfoKey: Any]? = nil
+  ) throws {
+    switch format {
     case .ocp1:
       var encoder = Ocp1Encoder()
       if let userInfo { encoder.userInfo = userInfo }
-      return try OcaParameters(
+      try self.init(
         parameterCount: parameterCount ?? _ocp1ParameterCount(type: type(of: parameters)),
         parameterData: encoder.encode(parameters)
       )
-    #if NonEmbeddedBuild
     case .ocp2:
+      #if NonEmbeddedBuild
       var encoder = Ocp2Encoder()
       if let userInfo { encoder.userInfo = userInfo }
-      return try OcaParameters(
+      try self.init(
         ocp2Parameters: encoder.encodeParameters(parameters, parameterNames: parameterNames)
       )
-    #endif
+      #else
+      throw Ocp1Error.unsupportedControlProtocol
+      #endif
     }
   }
 
-  func decodeResponse<U: Decodable>(
-    _ type: U.Type,
-    from parameters: OcaParameters,
+  /// The parameters as a `type`, from the format they are in.
+  func decode<T: Decodable>(
+    _ type: T.Type,
     parameterNames: [String]? = nil,
     userInfo: [CodingUserInfoKey: Any]? = nil
-  ) throws -> U {
-    switch parameters.format {
+  ) throws -> T {
+    switch format {
     case .ocp1:
       var decoder = Ocp1Decoder()
       if let userInfo { decoder.userInfo = userInfo }
-      return try decoder.decode(U.self, from: parameters.parameterData)
+      return try decoder.decode(type, from: parameterData)
     case .ocp2:
       #if NonEmbeddedBuild
       var decoder = Ocp2Decoder()
       if let userInfo { decoder.userInfo = userInfo }
       return try decoder.decodeParameters(
-        U.self,
-        from: parameters.ocp2Parameters,
+        type,
+        from: ocp2Parameters,
         parameterNames: parameterNames
       )
       #else
@@ -159,7 +181,7 @@ public extension OcaRoot {
       parameters: parameters,
       responseParameterCount: _ocp1ParameterCount(type: U.self)
     )
-    return try decodeResponse(U.self, from: response, parameterNames: responseNames, userInfo: userInfo)
+    return try response.decode(U.self, parameterNames: responseNames, userInfo: userInfo)
   }
 
   final func sendCommandRrq<T: Encodable>(
@@ -241,29 +263,7 @@ private extension OcaRoot {
       responseParameterCount: result.map { _ocp1ParameterCount(type: $0) } ?? 0
     )
     guard let result else { return nil }
-    return try result._decodeResponse(
-      self,
-      from: response,
-      names: method.resultNames,
-      userInfo: userInfo
-    )
-  }
-}
-
-private extension Decodable {
-  static func _decodeResponse(
-    _ object: OcaRoot,
-    from parameters: OcaParameters,
-    names: [String]?,
-    userInfo: [CodingUserInfoKey: Any]?
-  ) throws -> Any {
-    let value: Self = try object.decodeResponse(
-      Self.self,
-      from: parameters,
-      parameterNames: names,
-      userInfo: userInfo
-    )
-    return value
+    return try response.decode(result, parameterNames: method.resultNames, userInfo: userInfo)
   }
 }
 

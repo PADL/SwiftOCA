@@ -27,6 +27,13 @@ open class OcaSubscriptionManager: OcaManager, @unchecked Sendable {
   public static let NotificationsDisabledEventID = OcaEventID(defLevel: 3, eventIndex: 1)
   public static let SynchronizeStateEventID = OcaEventID(defLevel: 3, eventIndex: 2)
 
+  override open class var eventDataTypes: [OcaEventID: any (Codable & Sendable).Type] {
+    super.eventDataTypes.merging([
+      NotificationsDisabledEventID: OcaEmptyEventData.self,
+      SynchronizeStateEventID: OcaObjectListEventData.self,
+    ]) { _, new in new }
+  }
+
   @OcaProperty(propertyID: OcaPropertyID("3.1"))
   public var state: OcaProperty<OcaSubscriptionManagerState>.PropertyValue
 

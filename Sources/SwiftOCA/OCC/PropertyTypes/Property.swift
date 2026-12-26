@@ -89,21 +89,80 @@ public protocol OcaPropertySubjectRepresentable: OcaPropertyRepresentable {
   func _ocp2GetName(_ object: OcaRoot) -> String?
 
   /// The OCP.2 names of the getter's response parameters (a bounded property's
-  /// `Gain`, `minGain`, `maxGain`).
+  /// `Gain`, `minGain`, `maxGain`), where its fields do not name them.
   func _ocp2ResponseNames(_ object: OcaRoot) -> [String]?
 
   /// The OCP.2 name of the setter's parameter, which the model sometimes spells
   /// differently from the getter's response (`Message` out, `Text` in).
   func _ocp2SetName(_ object: OcaRoot) -> String?
 
+  /// The OCP.2 names of all that the setter takes, where its fields do not name them.
+  func _ocp2SetNames(_ object: OcaRoot) -> [String]?
+
   var subject: AsyncCurrentValueSubject<PropertyValue> { get }
 
   func _setValue(_ object: OcaRoot, _ anyValue: Any) async throws
 
   func _getValue(_ object: OcaRoot, flags: OcaPropertyResolutionFlags) async throws -> Value
+
+  /// What the getter returns, the setter takes and a property-changed event carries.
+  var _wireTypes: OcaPropertyWireTypes { get }
+}
+
+/// The types that a property has on the wire, which differ where it has bounds, that only
+/// its getter returns, or is a pair, of which an event carries one.
+@_spi(SwiftOCAPrivate)
+public struct OcaPropertyWireTypes: Sendable {
+  public let get: any (Codable & Sendable).Type
+  public let set: any (Codable & Sendable).Type
+  public let event: any (Codable & Sendable).Type
+
+  init<Event: Codable & Sendable>(
+    get: any (Codable & Sendable).Type,
+    set: any (Codable & Sendable).Type,
+    event _: Event.Type
+  ) {
+    self.get = get
+    self.set = set
+    event = OcaPropertyChangedEventData<Event>.self
+  }
 }
 
 extension OcaPropertySubjectRepresentable {
+  /// The property's getter and setter as methods. They are named after `name`, as the
+  /// model names most: a client property does not say where it names them differently.
+  public func _accessorDescriptors(
+    _ object: OcaRoot,
+    name: String
+  ) -> [OcaAnyMethodDescriptor] {
+    let types = _wireTypes
+    let getter = getMethodID.map {
+      OcaAnyMethodDescriptor(
+        methodID: $0,
+        name: "Get" + Ocp2Naming.wireName(name),
+        parametersType: nil,
+        resultType: types.get,
+        parameterNames: nil,
+        resultNames: _ocp2ResponseNames(object)
+      )
+    }
+    let setter = setMethodID.map {
+      OcaAnyMethodDescriptor(
+        methodID: $0,
+        name: "Set" + Ocp2Naming.wireName(name),
+        parametersType: types.set,
+        resultType: nil,
+        parameterNames: _ocp2SetNames(object),
+        resultNames: nil
+      )
+    }
+    return [getter, setter].compactMap { $0 }
+  }
+
+  public func _ocp2SetNames(_ object: OcaRoot) -> [String]? {
+    _ocp2SetName(object).map { [$0] }
+  }
+
   /// Unless a property states one, the setter's parameter is named as the getter's.
   public func _ocp2SetName(_ object: OcaRoot) -> String? {
     _ocp2GetName(object)
@@ -414,6 +473,11 @@ public struct OcaProperty<Value: Codable & Sendable>: Codable, Sendable,
     }
     guard let name = object.propertyName(for: propertyID) else { return nil }
     return Ocp2Naming.wireName(name)
+  }
+
+  @_spi(SwiftOCAPrivate)
+  public var _wireTypes: OcaPropertyWireTypes {
+    OcaPropertyWireTypes(get: Value.self, set: Value.self, event: Value.self)
   }
 
   public func _ocp2SetName(_ object: OcaRoot) -> String? {

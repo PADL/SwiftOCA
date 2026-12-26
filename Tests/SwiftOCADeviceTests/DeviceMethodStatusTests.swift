@@ -170,7 +170,7 @@ final class DeviceMethodStatusTests: XCTestCase {
   }
 
   @OcaDevice
-  private static func freshDevice() async throws -> OcaDevice {
+  static func freshDevice() async throws -> OcaDevice {
     let device = OcaDevice()
     try await device.initializeDefaultObjects()
     _ = try await SwiftOCADevice.OcaClassManager(deviceDelegate: device)
@@ -179,7 +179,7 @@ final class DeviceMethodStatusTests: XCTestCase {
 
   /// Classes whose required initialiser is unsupported take their own.
   @OcaDevice
-  private static func makeObject(_ type: SwiftOCADevice.OcaRoot.Type, device: OcaDevice) async throws -> SwiftOCADevice.OcaRoot {
+  static func makeObject(_ type: SwiftOCADevice.OcaRoot.Type, device: OcaDevice) async throws -> SwiftOCADevice.OcaRoot {
     switch type {
     case is SwiftOCADevice.OcaMatrix<SwiftOCADevice.OcaWorker>.Type:
       return try await SwiftOCADevice.OcaMatrix<SwiftOCADevice.OcaWorker>(
@@ -232,7 +232,7 @@ final class DeviceMethodStatusTests: XCTestCase {
   }
 }
 
-private actor ProbeController: OcaController {
+actor ProbeController: OcaController {
   nonisolated let flags: OcaControllerFlags = [.supportsLocking]
   nonisolated let controlProtocol: OcaControlProtocol
 

@@ -62,6 +62,10 @@ open class OcaRoot: CustomStringConvertible, @unchecked Sendable, _OcaObjectKeyP
     )
   }
 
+  /// The data of each event that the class and its parents declare, but for
+  /// PropertyChanged, whose data depends on the property.
+  open class var eventDataTypes: [OcaEventID: any (Codable & Sendable).Type] { [:] }
+
   // 1.3
   private static let _objectNumberPropertyID = OcaPropertyID("1.3")
   public let objectNumber: OcaONo
@@ -358,6 +362,10 @@ public extension OcaRoot {
 
     var setMethodID: OcaMethodID? {
       nil
+    }
+
+    var _wireTypes: OcaPropertyWireTypes {
+      OcaPropertyWireTypes(get: T.self, set: T.self, event: T.self)
     }
 
     func _ocp2GetName(_ object: OcaRoot) -> String? {

@@ -19,6 +19,12 @@ open class OcaIdentificationSensor: OcaSensor, @unchecked Sendable {
 
   public static let identifyEventID = OcaEventID(defLevel: 4, eventIndex: 1)
 
+  override open class var eventDataTypes: [OcaEventID: any (Codable & Sendable).Type] {
+    super.eventDataTypes.merging([
+      identifyEventID: OcaEmptyEventData.self,
+    ]) { _, new in new }
+  }
+
   @OcaConnectionActor
   public var identifyEvents: AsyncStream<()> {
     AsyncStream { continuation in

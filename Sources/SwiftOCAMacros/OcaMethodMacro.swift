@@ -81,7 +81,8 @@ public struct OcaMethodDescriptorMacro: PeerMacro {
 
 /// `@OcaClass` on a client class: its `Methods` namespace, holding the descriptor of
 /// each `@OcaMethod` and `@OcaMethodDescriptor` method in the class body under the
-/// method's own name, and the parameter record of any that needs one synthesised; and its
+/// method's own name, and the parameter record of any that needs one synthesised; its
+/// `methodDescriptors` table, listing those after its parent's; and its
 /// `propertyKeyPaths` table, giving the storage of each property declared in the class
 /// body, by its name, after its parent's.
 public struct OcaClassMacro: MemberMacro {
@@ -153,13 +154,33 @@ public struct OcaClassMacro: MemberMacro {
       ] + body + ["}"]
       members.append(DeclSyntax(stringLiteral: namespace.joined(separator: "\n")))
     }
+    let classAccess = classDecl.modifiers.lazy
+      .map(\.name.text)
+      .first { ["open", "public", "package"].contains($0) }
+      .map { $0 + " " } ?? ""
+    // OcaRoot has no parent to extend, which a class body does not say
+    let isRoot = className == "OcaRoot"
+    if !names.isEmpty {
+      let methods = MemberTable(classDecl) { members in
+        members.compactMap { member in
+          member.decl.as(FunctionDeclSyntax.self).flatMap { function in
+            OcaMethodAttribute.on(function).map { _ in "Methods.\(function.name.text).erased" }
+          }
+        }
+      }
+      // the descriptors are not isolated, even where the class is
+      let isolation = globalActor(for: classDecl) == nil ? "" : "nonisolated "
+      members.append(
+        """
+        \(raw: isRoot ? "" : "override ")\(raw: isolation)\(raw: classAccess)class var methodDescriptors: [OcaAnyMethodDescriptor] {
+          var methods\(raw: isRoot ? ": [OcaAnyMethodDescriptor] = []" : " = super.methodDescriptors")
+          \(raw: methods.statements(appending: { "methods += [\($0)]" }))
+          return methods
+        }
+        """
+      )
+    }
     if !properties.entries.isEmpty {
-      let classAccess = classDecl.modifiers.lazy
-        .map(\.name.text)
-        .first { ["open", "public", "package"].contains($0) }
-        .map { $0 + " " } ?? ""
-      // OcaRoot has no parent to extend, which a class body does not say
-      let isRoot = className == "OcaRoot"
       let statements = properties.statements(appending: { "keyPaths.merge([\($0)]) { _, new in new }" })
       if let actor = globalActor(for: classDecl), !isRoot {
         // Swift forms a key path to an actor's storage only on that actor; forming one

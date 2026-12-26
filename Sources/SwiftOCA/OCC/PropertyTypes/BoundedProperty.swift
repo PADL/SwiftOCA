@@ -174,6 +174,15 @@ public struct OcaBoundedProperty<
     _storage._ocp2SetName(object)
   }
 
+  @_spi(SwiftOCAPrivate)
+  public var _wireTypes: OcaPropertyWireTypes {
+    OcaPropertyWireTypes(
+      get: OcaBoundedPropertyValue<Value>.self,
+      set: Value.self,
+      event: Value.self
+    )
+  }
+
   public func _ocp2ResponseNames(_ object: OcaRoot) -> [String]? {
     _storage._ocp2ResponseNames(object)
   }

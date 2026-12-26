@@ -365,6 +365,16 @@ let CommonTargets: [Target] = [
       .enableExperimentalFeature("StrictConcurrency"),
     ]
   ),
+  .target(
+    name: "SwiftOCAProxy",
+    dependencies: [
+      "SwiftOCA",
+      "SwiftOCADevice",
+    ],
+    swiftSettings: [
+      .enableExperimentalFeature("StrictConcurrency"),
+    ]
+  ),
   .executableTarget(
     name: "OCADevice",
     dependencies: [
@@ -460,6 +470,7 @@ let CommonTargets: [Target] = [
     name: "SwiftOCADeviceTests",
     dependencies: [
       .target(name: "SwiftOCADevice"),
+      .target(name: "SwiftOCAProxy"),
       .target(name: "SwiftOCASecure", condition: .when(traits: ["NonEmbeddedBuild"])),
       .target(name: "SwiftOCASecureDevice", condition: .when(traits: ["NonEmbeddedBuild"])),
       // Ocp2TransportTests and the Apple-only test files (WebSocketConnectionTests,
