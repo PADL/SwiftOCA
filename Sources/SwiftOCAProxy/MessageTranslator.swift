@@ -86,8 +86,13 @@ package struct MessageTranslator: Sendable {
           format: format,
           parameterNames: method.parameterNames
         )
+      } catch let Ocp1Error.status(status) {
+        throw Ocp1Error.status(status)
       } catch Ocp1Error.nilNotEncodable {
         throw Ocp1Error.status(.parameterError)
+      } catch {
+        // more than OCP.1 can count, such as a string of over 65535 characters
+        throw Ocp1Error.status(.parameterOutOfRange)
       }
     } else if !command.parameters.isEmpty {
       throw Ocp1Error.status(.parameterOutOfRange)
@@ -118,19 +123,26 @@ package struct MessageTranslator: Sendable {
         throw Ocp1Error.responseParameterOutOfRange
       }
       if let type = method.resultType {
-        do {
-          parameters = try OcaParameters(
-            encoding: response.parameters.decode(
-              type,
-              parameterNames: method.resultNames,
-              userInfo: resultUserInfo(command, method)
-            ),
-            format: format,
-            parameterNames: method.resultNames
-          )
-        } catch Ocp1Error.nilNotEncodable {
+        // the class may not say that there can be no value, so look before decoding it
+        if format == .ocp1, let values = response.parameters.ocp2Parameters?.values,
+           !values.isEmpty, values.allSatisfy({ $0 is NSNull })
+        {
           return Ocp1Response(handle: response.handle, statusCode: .notImplemented)
         }
+        let flags = try resultFlags(command, method)
+        var result = try response.parameters.decode(
+          type,
+          parameterNames: method.resultNames,
+          userInfo: flags.map { [OcaObjectSearchResult.FlagsUserInfoKey: $0] }
+        )
+        if let flags, let results = result as? [OcaObjectSearchResult] {
+          result = try results.map { try $0.completed(for: flags) }
+        }
+        parameters = try OcaParameters(
+          encoding: result,
+          format: format,
+          parameterNames: method.resultNames
+        )
       }
     }
     return Ocp1Response(
@@ -170,19 +182,40 @@ package struct MessageTranslator: Sendable {
     return parameters
   }
 
-  /// What decoding the result of `command` needs to know: which fields a search asked for,
-  /// as OCP.1 does not say which it has.
-  private func resultUserInfo(
+  /// Which fields a search asked for, as OCP.1 does not say which its results have; `nil` for
+  /// any other command.
+  private func resultFlags(
     _ command: Ocp1Command,
     _ method: OcaAnyMethodDescriptor
-  ) throws -> [CodingUserInfoKey: Any]? {
+  ) throws -> OcaActionObjectSearchResultFlags? {
     guard let type = method.parametersType, type is any OcaObjectSearchParameters.Type,
           let search = try Self.decodeParameters(command, type, names: method.parameterNames)
           as? any OcaObjectSearchParameters
     else {
       return nil
     }
-    return [OcaObjectSearchResult.FlagsUserInfoKey: search.resultFlags]
+    return search.resultFlags
+  }
+}
+
+private extension OcaObjectSearchResult {
+  /// The result with every field that `flags` asks for, as OCP.1 needs, which would take the
+  /// next field for one left out. A device may leave out the label of an object without one.
+  func completed(for flags: OcaActionObjectSearchResultFlags) throws -> Self {
+    guard oNo != nil || !flags.contains(.oNo),
+          classIdentification != nil || !flags.contains(.classIdentification),
+          containerPath != nil || !flags.contains(.containerPath),
+          role != nil || !flags.contains(.role)
+    else {
+      throw Ocp1Error.status(.badFormat)
+    }
+    return Self(
+      oNo: oNo,
+      classIdentification: classIdentification,
+      containerPath: containerPath,
+      role: role,
+      label: label ?? (flags.contains(.label) ? "" : nil)
+    )
   }
 }
 #endif

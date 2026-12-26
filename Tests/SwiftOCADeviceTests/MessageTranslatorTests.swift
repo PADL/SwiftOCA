@@ -135,12 +135,11 @@ final class MessageTranslatorTests: XCTestCase {
         .sorted(by: { "\($0.key)" < "\($1.key)" })
       {
         let name = "\(type) \(methodID)"
-        // OCP.2 has no EV1 subscriptions; a block without a global type has null, which the
-        // client's class does not expect; the data of parameters is a file with a date; and
+        // OCP.2 has no EV1 subscriptions; the data of parameters is a file with a date; and
         // the second to wait for a lock waits for the first
         let skipped: [OcaClassID: Set<OcaMethodID>] = [
           SwiftOCA.OcaSubscriptionManager.classID: ["3.1", "3.2", "3.5", "3.6"],
-          SwiftOCA.OcaBlock.classID: ["3.15", "3.25"],
+          SwiftOCA.OcaBlock.classID: ["3.25"],
           SwiftOCA.OcaLockManager.classID: ["3.1"],
         ]
         if skipped[identification.classID]?.contains(methodID) == true { continue }
@@ -244,6 +243,34 @@ final class MessageTranslatorTests: XCTestCase {
     XCTAssertEqual(try json(response.parameters), #"{"Result":[{"Role":"Gain"}]}"#)
   }
 
+  /// OCP.1 has no way to leave out a field that was asked for.
+  func testASearchResultWithoutALabelHasAnEmptyOne() throws {
+    let translator = MessageTranslator(SwiftOCA.OcaBlock.self)
+    let flags: OcaActionObjectSearchResultFlags = [.role, .label]
+    let search = Ocp1Command(
+      targetONo: 4096,
+      methodID: "3.17",
+      parameters: OcaParameters(ocp2Parameters: [
+        "SearchName": "", "NameComparisonType": 0, "SearchClassID": [1],
+        "ResultFlags": Int(flags.rawValue),
+      ])
+    )
+    func translated(_ results: [[String: Any]]) throws -> [OcaObjectSearchResult] {
+      try translator.translate(
+        Ocp1Response(parameters: OcaParameters(ocp2Parameters: ["Result": results])),
+        answering: search,
+        to: .ocp1
+      ).parameters.decode(
+        [OcaObjectSearchResult].self,
+        userInfo: [OcaObjectSearchResult.FlagsUserInfoKey: flags]
+      )
+    }
+    let results = try translated([["Role": "Manager"], ["Role": "Gain", "Label": "Main"]])
+    XCTAssertEqual(results.map(\.role), ["Manager", "Gain"])
+    XCTAssertEqual(results.map(\.label), ["", "Main"])
+    XCTAssertThrowsError(try translated([["Label": "no role"]]))
+  }
+
   func testSetResetKeyIsTranslated() throws {
     let translator = MessageTranslator(SwiftOCA.OcaDeviceManager.self)
     let parameters = SwiftOCA.OcaDeviceManager.SetResetKeyParameters(
@@ -285,6 +312,8 @@ final class MessageTranslatorTests: XCTestCase {
     assertStatus(.parameterOutOfRange, "4.1", OcaParameters(ocp2Parameters: ["Gain": 1]))
     assertStatus(.parameterError, "4.2", OcaParameters(ocp2Parameters: [:]))
     assertStatus(.badFormat, "4.2", OcaParameters(ocp2Parameters: ["Gain": "loud"]))
+    let long = String(repeating: "a", count: 70000)
+    assertStatus(.parameterOutOfRange, "2.9", OcaParameters(ocp2Parameters: ["Label": long]))
 
     let getGain = Ocp1Command(targetONo: 4096, methodID: "4.1", parameters: OcaParameters())
     // one value, where there should be three
