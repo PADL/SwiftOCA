@@ -37,9 +37,11 @@ final class MessageTranslatorTests: XCTestCase {
     for (_, type) in classes {
       let translator = MessageTranslator(type)
       let object = type.init(objectNumber: 4096)
-      let properties = type.propertyKeyPaths.compactMap { name, keyPath in
-        (object[keyPath: keyPath] as? any OcaPropertySubjectRepresentable).map { (name, $0) }
-      }
+      // in the same order every time, as are the events, as the samples depend on it
+      let properties = type.propertyKeyPaths.sorted { $0.key < $1.key }
+        .compactMap { name, keyPath in
+          (object[keyPath: keyPath] as? any OcaPropertySubjectRepresentable).map { (name, $0) }
+        }
       // a declared method may take other parameters than the accessor it stands in for
       let methods = Dictionary(
         (type.methodDescriptors + properties.flatMap { $1._accessorDescriptors(object, name: $0) })
@@ -81,7 +83,8 @@ final class MessageTranslatorTests: XCTestCase {
         }
       }
 
-      var events = type.eventDataTypes.map { ($0, $1, OcaPropertyID?.none) }
+      var events = type.eventDataTypes.sorted { "\($0.key)" < "\($1.key)" }
+        .map { ($0, $1, OcaPropertyID?.none) }
       for (_, property) in properties {
         for propertyID in property.propertyIDs {
           events.append((OcaPropertyChangedEventID, property._wireTypes.event, propertyID))
