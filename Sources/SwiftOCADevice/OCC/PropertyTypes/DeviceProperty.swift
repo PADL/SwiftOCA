@@ -197,10 +197,15 @@ public struct OcaDeviceProperty<Value: Codable & Equatable & Sendable>:
     subject.value
   }
 
+  @OcaDevice
   private func setAndNotifySubscribers(object: OcaRoot, _ newValue: Value) async {
     guard newValue != subject.value else { return }
     subject.send(newValue)
-    try? await notifySubscribers(object: object, newValue)
+    try? await object.notifySubscribers(
+      propertyID: propertyID,
+      value: newValue,
+      changeType: .currentChanged
+    )
   }
 
   private func isNil(_ value: Value) -> Bool {
@@ -343,20 +348,7 @@ public struct OcaDeviceProperty<Value: Codable & Equatable & Sendable>:
   }
   #endif
 
-  private func notifySubscribers(object: OcaRoot, _ newValue: Value) async throws {
-    let event = OcaEvent(emitterONo: object.objectNumber, eventID: OcaPropertyChangedEventID)
-    let parameters = OcaPropertyChangedEventData<Value>(
-      propertyID: propertyID,
-      propertyValue: newValue,
-      changeType: .currentChanged
-    )
-
-    try await object.deviceDelegate?.notifySubscribers(
-      event,
-      parameters: parameters
-    )
-  }
-
+  @OcaDevice
   public static subscript<T: OcaRoot>(
     _enclosingInstance object: T,
     wrapped wrappedKeyPath: ReferenceWritableKeyPath<T, Value>,
@@ -365,17 +357,12 @@ public struct OcaDeviceProperty<Value: Codable & Equatable & Sendable>:
     get {
       object[keyPath: storageKeyPath].get()
     }
-    // NOTE: Spawns an unstructured Task because Swift property wrapper
-    // subscript setters cannot be async. Notifications may arrive out of
-    // order under rapid successive sets.
     set {
       let property = object[keyPath: storageKeyPath]
       guard newValue != property.subject.value else { return }
       property.subject.send(newValue)
 
-      Task {
-        try? await property.notifySubscribers(object: object, newValue)
-      }
+      object.enqueueChange(propertyID: property.propertyID, value: newValue)
     }
   }
 }

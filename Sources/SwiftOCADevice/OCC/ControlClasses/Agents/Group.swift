@@ -132,16 +132,10 @@ public extension OcaGroup {
     actionObjects: [Member],
     changeType: OcaPropertyChangeType
   ) async throws {
-    let event = OcaEvent(emitterONo: objectNumber, eventID: OcaPropertyChangedEventID)
-    let parameters = OcaPropertyChangedEventData<[Member]>(
+    try await notifySubscribers(
       propertyID: OcaPropertyID("3.1"),
-      propertyValue: actionObjects,
+      value: actionObjects,
       changeType: changeType
-    )
-
-    try await deviceDelegate?.notifySubscribers(
-      event,
-      parameters: parameters
     )
   }
 }

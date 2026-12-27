@@ -328,6 +328,7 @@ let CommonTargets: [Target] = [
     dependencies: [
       "SwiftOCA",
       "SwiftOCAMacros",
+      .product(name: "DequeModule", package: "swift-collections"),
       .product(name: "Logging", package: "swift-log"),
       .product(
         name: "Gzip",

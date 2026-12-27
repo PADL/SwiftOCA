@@ -104,13 +104,18 @@ public struct OcaBoundedDeviceProperty<
   }
   #endif
 
+  @OcaDevice
   private func setAndNotifySubscribers(
     object: OcaRoot,
     _ newValue: OcaBoundedPropertyValue<Value>
   ) async {
     guard newValue != storage.subject.value else { return }
     storage.subject.send(newValue)
-    try? await notifySubscribers(object: object, newValue.value)
+    try? await object.notifySubscribers(
+      propertyID: propertyID,
+      value: newValue.value,
+      changeType: .currentChanged
+    )
   }
 
   #if NonEmbeddedBuild
@@ -206,20 +211,7 @@ public struct OcaBoundedDeviceProperty<
     )
   }
 
-  private func notifySubscribers(object: OcaRoot, _ newValue: Value) async throws {
-    let event = OcaEvent(emitterONo: object.objectNumber, eventID: OcaPropertyChangedEventID)
-    let parameters = OcaPropertyChangedEventData<Value>(
-      propertyID: propertyID,
-      propertyValue: newValue,
-      changeType: .currentChanged
-    )
-
-    try await object.deviceDelegate?.notifySubscribers(
-      event,
-      parameters: parameters
-    )
-  }
-
+  @OcaDevice
   public static subscript<T: OcaRoot>(
     _enclosingInstance object: T,
     wrapped wrappedKeyPath: ReferenceWritableKeyPath<T, OcaBoundedPropertyValue<Value>>,
@@ -229,15 +221,13 @@ public struct OcaBoundedDeviceProperty<
       object[keyPath: storageKeyPath].storage.get()
     }
     // NOTE: as for OcaDeviceProperty, the value is stored at once so that a read
-    // straight after the set sees it; only the notification needs the Task.
+    // straight after the set sees it; only the notification is queued.
     set {
       let property = object[keyPath: storageKeyPath]
       guard newValue != property.storage.subject.value else { return }
       property.storage.subject.send(newValue)
 
-      Task {
-        try? await property.notifySubscribers(object: object, newValue.value)
-      }
+      object.enqueueChange(propertyID: property.propertyID, value: newValue.value)
     }
   }
 }
