@@ -56,6 +56,12 @@ public extension OcaConnection {
     /// `callback` that wants bytes.
     let deliver: OcaEventDataHandler
 
+    /// What has come and is still to be delivered, in order.
+    @OcaConnectionActor
+    private var pending = [OcaEncodedEventData]()
+    @OcaConnectionActor
+    private var isDelivering = false
+
     init(label: String?, event: OcaEvent, callback: @escaping OcaSubscriptionCallback) {
       self.label = label
       self.event = event
@@ -73,6 +79,27 @@ public extension OcaConnection {
       self.event = event
       callback = { event, data in try await handler(event, OcaEncodedEventData(data, format: format)) }
       deliver = handler
+    }
+
+    /// Delivers `eventData` once all that came before it has been, without waiting for that:
+    /// a callback may itself wait for something else that the connection is to receive.
+    @OcaConnectionActor
+    fileprivate func enqueue(_ eventData: OcaEncodedEventData) {
+      pending.append(eventData)
+      guard !isDelivering else { return }
+      isDelivering = true
+      Task {
+        while !pending.isEmpty {
+          try? await deliver(event, pending.removeFirst())
+        }
+        isDelivering = false
+      }
+    }
+
+    /// Delivers nothing more, except what is already being delivered.
+    @OcaConnectionActor
+    fileprivate func discardPending() {
+      pending.removeAll()
     }
 
     public var description: String {
@@ -197,7 +224,7 @@ public extension OcaConnection {
       throw Ocp1Error.notSubscribedToEvent
     }
 
-    eventSubscriptions.subscriptions.remove(cancellable)
+    eventSubscriptions.subscriptions.remove(cancellable)?.discardPending()
     logger.trace("removeSubscription: removed \(cancellable) from subscription set")
     if eventSubscriptions.subscriptions.isEmpty {
       subscriptions[cancellable.event] = nil
@@ -242,22 +269,10 @@ public extension OcaConnection {
   }
 
   internal func notifySubscribers(of event: OcaEvent, with eventData: OcaEncodedEventData) {
-    guard let eventSubscriptions = subscriptions[event],
-          !eventSubscriptions.subscriptions.isEmpty
-    else {
-      return
-    }
+    guard let eventSubscriptions = subscriptions[event] else { return }
 
-    let subscriptions = eventSubscriptions.subscriptions
-
-    Task {
-      await withTaskGroup(of: Void.self, returning: Void.self) { taskGroup in
-        for subscription in subscriptions {
-          taskGroup.addTask {
-            try? await subscription.deliver(event, eventData)
-          }
-        }
-      }
+    for subscription in eventSubscriptions.subscriptions {
+      subscription.enqueue(eventData)
     }
   }
 
