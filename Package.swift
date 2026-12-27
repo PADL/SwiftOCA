@@ -218,6 +218,7 @@ PlatformTargets = []
 let CommonPackageDependencies: [Package.Dependency] = [
   .package(url: "https://github.com/apple/swift-async-algorithms", from: "1.0.0"),
   .package(url: "https://github.com/apple/swift-binary-parsing", from: "0.0.2"),
+  .package(url: "https://github.com/apple/swift-collections", from: "1.1.0"),
   .package(url: "https://github.com/apple/swift-asn1", from: "1.7.0"),
   .package(url: "https://github.com/apple/swift-log", from: "1.6.2"),
   .package(url: "https://github.com/apple/swift-system", from: "1.6.4"),
@@ -284,6 +285,7 @@ let CommonTargets: [Target] = [
       .product(name: "AsyncAlgorithms", package: "swift-async-algorithms"),
       .product(name: "BinaryParsing", package: "swift-binary-parsing"),
       .product(name: "SystemPackage", package: "swift-system"),
+      .product(name: "DequeModule", package: "swift-collections"),
       .product(name: "Logging", package: "swift-log"),
       .product(name: "Atomics", package: "swift-atomics"),
       "SwiftOCAMacros",

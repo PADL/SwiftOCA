@@ -14,6 +14,7 @@
 // limitations under the License.
 //
 
+import DequeModule
 #if canImport(FoundationEssentials)
 import FoundationEssentials
 #else
@@ -58,7 +59,7 @@ public extension OcaConnection {
 
     /// What has come and is still to be delivered, in order.
     @OcaConnectionActor
-    private var pending = ArraySlice<OcaEncodedEventData>()
+    private var pending = Deque<OcaEncodedEventData>()
     @OcaConnectionActor
     private var isDelivering = false
 
@@ -92,8 +93,6 @@ public extension OcaConnection {
         while let eventData = pending.popFirst() {
           try? await deliver(event, eventData)
         }
-        // a slice keeps what has been removed from it
-        pending = []
         isDelivering = false
       }
     }
