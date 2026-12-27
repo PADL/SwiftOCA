@@ -51,33 +51,24 @@ final class NotificationOrderTests: XCTestCase {
     return OcaEvent(emitterONo: emitterONo, eventID: OcaEventID(defLevel: 2, eventIndex: 1))
   }
 
-  private func eventually(_ condition: () -> Bool) async -> Bool {
-    let deadline = ContinuousClock.now + .seconds(5)
-    while !condition(), ContinuousClock.now < deadline {
-      try? await Task.sleep(for: .milliseconds(5))
-    }
-    return condition()
-  }
-
   func testACallbackIsGivenNotificationsInOrder() async throws {
     let event = try await makeEvent(9001)
+    let sent = [UInt8](0..<200)
     let received = Mutex([UInt8]())
-    let running = Mutex(0)
+    let isComplete = expectation(description: "every notification has been received")
+    isComplete.expectedFulfillmentCount = sent.count
     _ = try await connection.addSubscription(event: event) { _, data in
-      XCTAssertEqual(running.withLock { $0 += 1; return $0 }, 1, "two at once")
-      // the earlier it is, the longer it takes
+      // others would overtake these, were it called again before it had returned
       if data[0] < 3 { try? await Task.sleep(for: .milliseconds(10)) }
       received.withLock { $0.append(data[0]) }
-      running.withLock { $0 -= 1 }
+      isComplete.fulfill()
     }
 
-    let sent = [UInt8](0..<200)
     for value in sent {
       try await device.notifySubscribers(event, parameters: Data([value]))
     }
 
-    let isComplete = await eventually { received.withLock { $0.count } == sent.count }
-    XCTAssertTrue(isComplete)
+    await fulfillment(of: [isComplete], timeout: 5)
     XCTAssertEqual(received.withLock { $0 }, sent)
   }
 
@@ -85,36 +76,46 @@ final class NotificationOrderTests: XCTestCase {
   func testASlowCallbackDoesNotHoldUpOtherSubscriptions() async throws {
     let (slow, quick) = try await (makeEvent(9011), makeEvent(9012))
     let (gate, gateContinuation) = AsyncStream<()>.makeStream()
-    let hasFinished = Mutex(false)
+    let hasFinished = expectation(description: "the slow callback has finished")
     _ = try await connection.addSubscription(event: slow) { _, _ in
       for await _ in gate { break }
-      hasFinished.withLock { $0 = true }
+      hasFinished.fulfill()
     }
     _ = try await connection.addSubscription(event: quick) { _, _ in gateContinuation.yield() }
 
     try await device.notifySubscribers(slow, parameters: Data([0]))
     try await device.notifySubscribers(quick, parameters: Data([0]))
 
-    let isComplete = await eventually { hasFinished.withLock { $0 } }
-    XCTAssertTrue(isComplete)
+    await fulfillment(of: [hasFinished], timeout: 5)
   }
 
   func testACallbackCanSendCommands() async throws {
     let event = try await makeEvent(9021)
-    let roles = Mutex([String]())
+    let isAnswered = expectation(description: "every command has been answered")
+    isAnswered.expectedFulfillmentCount = 3
     let rootBlock = await connection.rootBlock
     _ = try await connection.addSubscription(event: event) { _, _ in
-      let role = try await rootBlock.$role._getValue(rootBlock, flags: [])
-      roles.withLock { $0.append(role) }
+      _ = try await rootBlock.$role._getValue(rootBlock, flags: [])
+      isAnswered.fulfill()
     }
 
     for _ in 0..<3 { try await device.notifySubscribers(event, parameters: Data([0])) }
 
-    let isComplete = await eventually { roles.withLock { $0.count } == 3 }
-    XCTAssertTrue(isComplete)
+    await fulfillment(of: [isAnswered], timeout: 5)
   }
 
   func testACallbackIsNotCalledOnceItsSubscriptionIsRemoved() async throws {
+    try await assertNoMoreCalls { try await $0.removeSubscription($1) }
+  }
+
+  func testACallbackIsNotCalledOnceTheConnectionIsClosed() async throws {
+    try await assertNoMoreCalls { connection, _ in try await connection.disconnect() }
+  }
+
+  /// Has `end` end a subscription whose callback is held at the first of five notifications.
+  private func assertNoMoreCalls(
+    after end: (OcaConnection, OcaConnection.SubscriptionCancellable) async throws -> ()
+  ) async throws {
     let event = try await makeEvent(9031)
     let (gate, gateContinuation) = AsyncStream<()>.makeStream()
     let calls = Mutex(0)
@@ -123,12 +124,12 @@ final class NotificationOrderTests: XCTestCase {
       for await _ in gate { break }
     }
     for _ in 0..<5 { try await device.notifySubscribers(event, parameters: Data([0])) }
-    let isCalled = await eventually { calls.withLock { $0 } > 0 }
-    XCTAssertTrue(isCalled)
     // the device answers after what it has sent before, so all five have come
-    try await connection.removeSubscription(subscription)
-    gateContinuation.finish()
+    let rootBlock = await connection.rootBlock
+    _ = try await rootBlock.$role._getValue(rootBlock, flags: [])
 
+    try await end(connection, subscription)
+    gateContinuation.finish()
     try await Task.sleep(for: .milliseconds(100))
     XCTAssertEqual(calls.withLock { $0 }, 1)
   }

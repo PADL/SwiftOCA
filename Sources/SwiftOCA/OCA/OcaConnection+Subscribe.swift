@@ -58,7 +58,7 @@ public extension OcaConnection {
 
     /// What has come and is still to be delivered, in order.
     @OcaConnectionActor
-    private var pending = [OcaEncodedEventData]()
+    private var pending = ArraySlice<OcaEncodedEventData>()
     @OcaConnectionActor
     private var isDelivering = false
 
@@ -89,9 +89,11 @@ public extension OcaConnection {
       guard !isDelivering else { return }
       isDelivering = true
       Task {
-        while !pending.isEmpty {
-          try? await deliver(event, pending.removeFirst())
+        while let eventData = pending.popFirst() {
+          try? await deliver(event, eventData)
         }
+        // a slice keeps what has been removed from it
+        pending = []
         isDelivering = false
       }
     }
@@ -99,7 +101,7 @@ public extension OcaConnection {
     /// Delivers nothing more, except what is already being delivered.
     @OcaConnectionActor
     fileprivate func discardPending() {
-      pending.removeAll()
+      pending = []
     }
 
     public var description: String {
@@ -158,6 +160,8 @@ public extension OcaConnection {
     return eventSubscriptions.subscriptions.contains(cancellable)
   }
 
+  /// `callback` is given one notification at a time, in the order that they come: the next
+  /// only once it has returned, so it must not wait for another of the same subscription's.
   func addSubscription(
     label: String? = nil,
     event: OcaEvent,
@@ -241,6 +245,7 @@ public extension OcaConnection {
         }
       }
     }
+    subscriptions.values.forEach { $0.subscriptions.forEach { $0.discardPending() } }
     subscriptions.removeAll()
   }
 
