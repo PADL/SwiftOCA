@@ -170,7 +170,7 @@ package extension OcaControllerInternal {
     case let reset as Ocp2DeviceReset:
       // AES70-4 defines no response
       do {
-        try await endpoint.device.deviceManager.reset(key: reset.resetKey, from: controller)
+        try await endpoint.device.reset(key: reset.resetKey, from: controller)
         endpoint.logger.notice("device reset requested by \(controller)")
       } catch {
         endpoint.logger.warning("device reset requested by \(controller) refused: \(error)")
@@ -272,6 +272,11 @@ package extension OcaControllerInternal {
     )
   }
 
+  /// Ends the controller's session, and lets go of what the device holds for it.
+  func expire() async {
+    await endpoint?.unlockAndRemove(controller: self as! Endpoint.ControllerType)
+  }
+
   func cancelKeepAlive() {
     keepAliveTask?.cancel()
     keepAliveTask = nil
@@ -294,7 +299,7 @@ package extension OcaControllerInternal {
             let now = ContinuousClock.now
             if await connectionIsStale(now) {
               guard !Task.isCancelled else { break }
-              await endpoint?.unlockAndRemove(controller: self as! Endpoint.ControllerType)
+              await expire()
               endpoint?.logger.info("expired controller", controller: self)
               break
             }
@@ -310,7 +315,7 @@ package extension OcaControllerInternal {
           } while !Task.isCancelled
         } catch {
           guard let self, !Task.isCancelled else { return }
-          await endpoint?.unlockAndRemove(controller: self as! Endpoint.ControllerType)
+          await expire()
           endpoint?.logger.info("keepAlive task failed", controller: self)
         }
       }
@@ -357,7 +362,7 @@ package extension OcaControllerInternal {
       // the first refusal expires the controller; the rest, until it is gone, say nothing
       if !wasOverBudget {
         endpoint?.logger.info("expired controller: \(writeQueue.backlogBytes) bytes not taken", controller: self)
-        await endpoint?.unlockAndRemove(controller: self as! Endpoint.ControllerType)
+        await expire()
       }
       throw Ocp1Error.notConnected
     }

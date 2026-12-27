@@ -76,14 +76,20 @@ private func startStreamEndpoint(
   #endif
 }
 
+private actor ProxiedController: OcaController {
+  nonisolated var flags: OcaControllerFlags { .supportsLocking }
+  func sendMessages(_ messages: [Ocp1Message], type messageType: OcaMessageType) async throws {}
+}
+
 /// A device behind a proxy, whose controllers speak the other protocol.
 private struct ProxyFixture {
   let device = OcaDevice()
+  let host = OcaDevice()
   let gain: SwiftOCADevice.OcaGain
   let deviceEndpoint: StreamDeviceEndpoint
-  let proxy: OcaProxy
   let proxyPort: UInt16
   let controllerProtocol: OcaControlProtocol
+  let responseTimeout: Duration
   let tasks: [Task<(), any Error>]
 
   init(
@@ -93,6 +99,7 @@ private struct ProxyFixture {
     hasDevice: Bool = true
   ) async throws {
     self.controllerProtocol = controllerProtocol
+    self.responseTimeout = responseTimeout
     let deviceProtocol: OcaControlProtocol = controllerProtocol == .ocp2 ? .ocp1 : .ocp2
     try await device.initializeDefaultObjects()
     _ = try await SwiftOCADevice.OcaLockManager(deviceDelegate: device)
@@ -103,13 +110,11 @@ private struct ProxyFixture {
     )
     self.deviceEndpoint = deviceEndpoint
 
-    let host = OcaDevice()
     try await host.initializeDefaultObjects()
-    proxy = await OcaProxy(device: host, maximumControllers: maximumControllers) { _ in
+    await OcaProxy(host: host, maximumControllers: maximumControllers) {
       try StreamConnection(
         deviceAddress: localhostAddress(port: hasDevice ? devicePort : 1),
         options: OcaConnectionOptions(
-          flags: [],
           responseTimeout: responseTimeout,
           controlProtocol: deviceProtocol
         )
@@ -128,7 +133,11 @@ private struct ProxyFixture {
   func connect() async throws -> OcaConnection {
     let connection = try StreamConnection(
       deviceAddress: localhostAddress(port: proxyPort),
-      options: OcaConnectionOptions(flags: [], controlProtocol: controllerProtocol)
+      options: OcaConnectionOptions(
+        flags: [],
+        responseTimeout: responseTimeout,
+        controlProtocol: controllerProtocol
+      )
     )
     try await connection.connect()
     return connection
@@ -177,184 +186,169 @@ private func comparable(_ parameters: OcaParameters) -> NSObject {
 
 final class ProxyTests: XCTestCase {
   func testAControllerReachesTheDevice() async throws {
-    try await checkAControllerReachesTheDevice(.ocp2)
-    try await checkAControllerReachesTheDevice(.ocp1)
-  }
+    for controllerProtocol in [OcaControlProtocol.ocp2, .ocp1] {
+      let fixture = try await ProxyFixture(controllerProtocol)
+      defer { fixture.tearDown() }
+      let connection = try await fixture.connect()
 
-  private func checkAControllerReachesTheDevice(_ controllerProtocol: OcaControlProtocol) async throws {
-    let fixture = try await ProxyFixture(controllerProtocol)
-    defer { fixture.tearDown() }
-    let connection = try await fixture.connect()
+      // the tree is the device's own, not that of the device that the endpoint belongs to
+      let members = try await connection.rootBlock.resolveActionObjectsRecursive()
+      XCTAssertTrue(members.contains { $0.memberObject.objectNumber == fixture.gain.objectNumber })
 
-    // the tree is the device's own, not that of the device that the endpoint belongs to
-    let members = try await connection.rootBlock.resolveActionObjectsRecursive()
-    XCTAssertTrue(members.contains { $0.memberObject.objectNumber == fixture.gain.objectNumber })
+      let gain = try await fixture.gain(connection)
+      await { @OcaDevice in
+        fixture.gain.gain = OcaBoundedPropertyValue(value: -6, in: -100...12)
+      }()
+      let value = try await gain.$gain._getValue(gain, flags: [])
+      XCTAssertEqual(value, OcaBoundedPropertyValue(value: -6, in: -100...12))
+      try await gain.$gain._setValue(gain, OcaBoundedPropertyValue<OcaDB>(value: -3, in: -100...12))
+      let deviceValue = await fixture.gain.gain.value
+      XCTAssertEqual(deviceValue, -3)
 
-    let gain = try await fixture.gain(connection)
-    await { @OcaDevice in
-      fixture.gain.gain = OcaBoundedPropertyValue(value: -6, in: -100...12)
-    }()
-    let value = try await gain.$gain._getValue(gain, flags: [])
-    XCTAssertEqual(value, OcaBoundedPropertyValue(value: -6, in: -100...12))
-    try await gain.$gain._setValue(gain, OcaBoundedPropertyValue<OcaDB>(value: -3, in: -100...12))
-    let deviceValue = await fixture.gain.gain.value
-    XCTAssertEqual(deviceValue, -3)
-
-    let found = try await connection.rootBlock.findActionObjectsByRole(
-      searchName: "Main",
-      nameComparisonType: .exact,
-      resultFlags: [.oNo, .role]
-    )
-    XCTAssertEqual(found.map(\.oNo), [fixture.gain.objectNumber])
-    XCTAssertEqual(found.map(\.role), ["Main"])
-    try await connection.disconnect()
+      let found = try await connection.rootBlock.findActionObjectsByRole(
+        searchName: "Main",
+        nameComparisonType: .exact,
+        resultFlags: [.oNo, .role]
+      )
+      XCTAssertEqual(found.map(\.oNo), [fixture.gain.objectNumber])
+      XCTAssertEqual(found.map(\.role), ["Main"])
+      try await connection.disconnect()
+    }
   }
 
   /// Every method that only reads is answered as the device itself answers it.
   func testAnswersAreTheDevicesOwn() async throws {
-    try await checkAnswersAreTheDevicesOwn(.ocp2)
-    try await checkAnswersAreTheDevicesOwn(.ocp1)
-  }
-
-  private func checkAnswersAreTheDevicesOwn(_ controllerProtocol: OcaControlProtocol) async throws {
-    let fixture = try await ProxyFixture(controllerProtocol)
-    defer { fixture.tearDown() }
-    let (_, directTask, port) = try await startStreamEndpoint(
-      device: fixture.device,
-      controlProtocol: controllerProtocol
-    )
-    defer { directTask.cancel() }
-    try await Task.sleep(for: .milliseconds(100))
-    let direct = try await StreamConnection(
-      deviceAddress: localhostAddress(port: port),
-      options: OcaConnectionOptions(flags: [], controlProtocol: controllerProtocol)
-    )
-    try await direct.connect()
-    let proxied = try await fixture.connect()
-
-    let getters = await { @OcaDevice in
-      var getters = [(OcaONo, OcaMethodID)]()
-      for (objectNumber, object) in await fixture.device.objects {
-        var methodIDs = Set(object.devicePropertyDescriptors.compactMap(\.getMethodID))
-        for method in type(of: object).deviceMethods
-          where method.method.parametersType == nil && method.method.resultType != nil
-        {
-          methodIDs.insert(method.methodID)
-        }
-        getters += methodIDs.map { (objectNumber, $0) }
-      }
-      return getters
-    }()
-    XCTAssertGreaterThan(getters.count, 50)
-    // a block's data is a file with a date in it
-    for (objectNumber, methodID) in getters where methodID != OcaMethodID("3.25") {
-      let command = Ocp1Command(
-        targetONo: objectNumber,
-        methodID: methodID,
-        parameters: OcaParameters()
+    for controllerProtocol in [OcaControlProtocol.ocp2, .ocp1] {
+      let fixture = try await ProxyFixture(controllerProtocol)
+      defer { fixture.tearDown() }
+      let (_, directTask, port) = try await startStreamEndpoint(
+        device: fixture.device,
+        controlProtocol: controllerProtocol
       )
-      let expected = try await direct.sendCommandRrq(command)
-      let response = try await proxied.sendCommandRrq(command)
-      let name = "\(objectNumber) \(methodID)"
-      // what has no value is null on OCP.2, and not implemented on OCP.1
-      if expected.statusCode == .ok, response.statusCode == .notImplemented,
-         expected.parameters.ocp2Parameters?.values.allSatisfy({ $0 is NSNull }) == true
-      {
-        continue
+      defer { directTask.cancel() }
+      try await Task.sleep(for: .milliseconds(100))
+      let direct = try await StreamConnection(
+        deviceAddress: localhostAddress(port: port),
+        options: OcaConnectionOptions(flags: [], controlProtocol: controllerProtocol)
+      )
+      try await direct.connect()
+      let proxied = try await fixture.connect()
+
+      let getters = await { @OcaDevice in
+        var getters = [(OcaONo, OcaMethodID)]()
+        for (objectNumber, object) in await fixture.device.objects {
+          var methodIDs = Set(object.devicePropertyDescriptors.compactMap(\.getMethodID))
+          for method in type(of: object).deviceMethods
+            where method.method.parametersType == nil && method.method.resultType != nil
+          {
+            methodIDs.insert(method.methodID)
+          }
+          getters += methodIDs.map { (objectNumber, $0) }
+        }
+        return getters
+      }()
+      XCTAssertGreaterThan(getters.count, 50)
+      // a block's data is a file with a date in it
+      for (objectNumber, methodID) in getters where methodID != OcaMethodID("3.25") {
+        let command = Ocp1Command(
+          targetONo: objectNumber,
+          methodID: methodID,
+          parameters: OcaParameters()
+        )
+        let expected = try await direct.sendCommandRrq(command)
+        let response = try await proxied.sendCommandRrq(command)
+        let name = "\(objectNumber) \(methodID)"
+        // what has no value is null on OCP.2, and not implemented on OCP.1
+        if expected.statusCode == .ok, response.statusCode == .notImplemented,
+           expected.parameters.ocp2Parameters?.values.allSatisfy({ $0 is NSNull }) == true
+        {
+          continue
+        }
+        XCTAssertEqual(response.statusCode, expected.statusCode, name)
+        XCTAssertEqual(comparable(response.parameters), comparable(expected.parameters), name)
       }
-      XCTAssertEqual(response.statusCode, expected.statusCode, name)
-      XCTAssertEqual(comparable(response.parameters), comparable(expected.parameters), name)
+      try await direct.disconnect()
+      try await proxied.disconnect()
     }
-    try await direct.disconnect()
-    try await proxied.disconnect()
   }
 
   func testWhatIsNotKnownIsRefused() async throws {
-    try await checkWhatIsNotKnownIsRefused(.ocp2)
-    try await checkWhatIsNotKnownIsRefused(.ocp1)
-  }
+    for controllerProtocol in [OcaControlProtocol.ocp2, .ocp1] {
+      let fixture = try await ProxyFixture(controllerProtocol)
+      defer { fixture.tearDown() }
+      let connection = try await fixture.connect()
+      let gain = try await fixture.gain(connection)
 
-  private func checkWhatIsNotKnownIsRefused(_ controllerProtocol: OcaControlProtocol) async throws {
-    let fixture = try await ProxyFixture(controllerProtocol)
-    defer { fixture.tearDown() }
-    let connection = try await fixture.connect()
-    let gain = try await fixture.gain(connection)
-
-    let missing = SwiftOCA.OcaGain(objectNumber: 0x00DE_AD00)
-    await connection.add(object: missing)
-    await assertStatus(.badONo) { try await missing.$gain._getValue(missing, flags: []) }
-    let unknown = Ocp1Command(
-      targetONo: gain.objectNumber,
-      methodID: "4.99",
-      parameters: OcaParameters()
-    )
-    let response = try await connection.sendCommandRrq(unknown)
-    XCTAssertEqual(response.statusCode, .notImplemented)
-    let wrong = Ocp1Command(
-      targetONo: gain.objectNumber,
-      methodID: "4.2",
-      parameters: OcaParameters()
-    )
-    let refusal = try await connection.sendCommandRrq(wrong)
-    XCTAssertEqual(
-      refusal.statusCode,
-      controllerProtocol == .ocp2 ? .parameterError : .parameterOutOfRange
-    )
-    try await connection.disconnect()
+      let missing = SwiftOCA.OcaGain(objectNumber: 0x00DE_AD00)
+      await connection.add(object: missing)
+      await assertStatus(.badONo) { try await missing.$gain._getValue(missing, flags: []) }
+      let unknown = Ocp1Command(
+        targetONo: gain.objectNumber,
+        methodID: "4.99",
+        parameters: OcaParameters()
+      )
+      let response = try await connection.sendCommandRrq(unknown)
+      XCTAssertEqual(response.statusCode, .notImplemented)
+      let wrong = Ocp1Command(
+        targetONo: gain.objectNumber,
+        methodID: "4.2",
+        parameters: OcaParameters()
+      )
+      let refusal = try await connection.sendCommandRrq(wrong)
+      XCTAssertEqual(
+        refusal.statusCode,
+        controllerProtocol == .ocp2 ? .parameterError : .parameterOutOfRange
+      )
+      try await connection.disconnect()
+    }
   }
 
   /// Each controller has the locks it takes, and leaves none behind.
   func testControllersHaveLocksOfTheirOwn() async throws {
-    try await checkControllersHaveLocksOfTheirOwn(.ocp2)
-    try await checkControllersHaveLocksOfTheirOwn(.ocp1)
-  }
+    for controllerProtocol in [OcaControlProtocol.ocp2, .ocp1] {
+      let fixture = try await ProxyFixture(controllerProtocol)
+      defer { fixture.tearDown() }
+      let (first, second) = try await (fixture.connect(), fixture.connect())
+      let (firstGain, secondGain) = try await (fixture.gain(first), fixture.gain(second))
 
-  private func checkControllersHaveLocksOfTheirOwn(_ controllerProtocol: OcaControlProtocol) async throws {
-    let fixture = try await ProxyFixture(controllerProtocol)
-    defer { fixture.tearDown() }
-    let (first, second) = try await (fixture.connect(), fixture.connect())
-    let (firstGain, secondGain) = try await (fixture.gain(first), fixture.gain(second))
+      try await firstGain.setLockNoReadWrite()
+      _ = try await firstGain.$gain._getValue(firstGain, flags: [])
+      await assertStatus(.locked) { try await secondGain.$gain._getValue(secondGain, flags: []) }
 
-    try await firstGain.setLockNoReadWrite()
-    _ = try await firstGain.$gain._getValue(firstGain, flags: [])
-    await assertStatus(.locked) { try await secondGain.$gain._getValue(secondGain, flags: []) }
-
-    try await first.disconnect()
-    let isUnlocked = await eventually {
-      await (try? secondGain.$gain._getValue(secondGain, flags: [])) != nil
+      try await first.disconnect()
+      let isUnlocked = await eventually {
+        await (try? secondGain.$gain._getValue(secondGain, flags: [])) != nil
+      }
+      XCTAssertTrue(isUnlocked)
+      let count = await fixture.deviceControllerCount
+      XCTAssertEqual(count, 1, "the first controller's connection to the device is still open")
+      try await second.disconnect()
     }
-    XCTAssertTrue(isUnlocked)
-    let count = await fixture.deviceControllerCount
-    XCTAssertEqual(count, 1, "the first controller's connection to the device is still open")
-    try await second.disconnect()
   }
 
-  /// A wait for a lock may take longer than the proxy waits for other commands.
+  /// It may take longer than either the controller or the proxy waits for other commands.
   func testAControllerCanWaitForALock() async throws {
-    try await checkAControllerCanWaitForALock(.ocp2)
-    try await checkAControllerCanWaitForALock(.ocp1)
-  }
+    for controllerProtocol in [OcaControlProtocol.ocp2, .ocp1] {
+      let fixture = try await ProxyFixture(controllerProtocol, responseTimeout: .milliseconds(300))
+      defer { fixture.tearDown() }
+      let (first, second) = try await (fixture.connect(), fixture.connect())
+      let firstGain = try await fixture.gain(first)
+      try await firstGain.setLockNoReadWrite()
 
-  private func checkAControllerCanWaitForALock(_ controllerProtocol: OcaControlProtocol) async throws {
-    let fixture = try await ProxyFixture(controllerProtocol, responseTimeout: .milliseconds(300))
-    defer { fixture.tearDown() }
-    let (first, second) = try await (fixture.connect(), fixture.connect())
-    let firstGain = try await fixture.gain(first)
-    try await firstGain.setLockNoReadWrite()
-
-    let lockManager = SwiftOCA.OcaLockManager()
-    await second.add(object: lockManager)
-    async let wait: () = lockManager.lockWait(
-      target: firstGain.objectNumber,
-      type: .lockNoReadWrite,
-      timeout: 3
-    )
-    try await Task.sleep(for: .milliseconds(900))
-    try await firstGain.unlock()
-    try await wait
-    await assertStatus(.locked) { try await firstGain.$gain._getValue(firstGain, flags: []) }
-    try await first.disconnect()
-    try await second.disconnect()
+      let lockManager = SwiftOCA.OcaLockManager()
+      await second.add(object: lockManager)
+      async let wait: () = lockManager.lockWait(
+        target: firstGain.objectNumber,
+        type: .lockNoReadWrite,
+        timeout: 3
+      )
+      try await Task.sleep(for: .milliseconds(900))
+      try await firstGain.unlock()
+      try await wait
+      await assertStatus(.locked) { try await firstGain.$gain._getValue(firstGain, flags: []) }
+      try await first.disconnect()
+      try await second.disconnect()
+    }
   }
 
   /// A controller cannot be left to think that its locks still hold.
@@ -406,6 +400,55 @@ final class ProxyTests: XCTestCase {
       return gain != nil
     }
     XCTAssertTrue(isServed)
+  }
+
+  /// The reset would be of the device that the proxy is served by, which has nothing to do
+  /// with the one that the controller means.
+  func testAResetIsRefused() async throws {
+    let fixture = try await ProxyFixture(.ocp2)
+    defer { fixture.tearDown() }
+    let connection = try await fixture.connect()
+    try await connection.sendMessagePduData(OcaControlProtocol.ocp2.encodePdu(
+      [Ocp2DeviceReset(resetKey: Data(repeating: 1, count: 16))],
+      type: .ocaCmd
+    ))
+    _ = try await fixture.gain(connection)
+    try await connection.disconnect()
+  }
+
+  /// It could otherwise take a lock that nothing releases.
+  func testALateCommandOfAnExpiredControllerIsRefused() async throws {
+    let fixture = try await ProxyFixture()
+    defer { fixture.tearDown() }
+    let controller = ProxiedController()
+    let command = Ocp1Command(
+      targetONo: fixture.gain.objectNumber,
+      methodID: "1.3",
+      parameters: OcaParameters()
+    )
+    let response = await fixture.host.handleCommand(command, from: controller)
+    XCTAssertEqual(response.statusCode, .ok)
+
+    await fixture.host.expire(controller: controller)
+    let late = await fixture.host.handleCommand(command, from: controller)
+    XCTAssertEqual(late.statusCode, .deviceError)
+    let isDisconnected = await eventually { await fixture.deviceControllerCount == 0 }
+    XCTAssertTrue(isDisconnected)
+  }
+
+  func testAReplacedProxyLeavesTheDevice() async throws {
+    let fixture = try await ProxyFixture()
+    defer { fixture.tearDown() }
+    let connection = try await fixture.connect()
+    _ = try await fixture.gain(connection)
+    var count = await fixture.deviceControllerCount
+    XCTAssertEqual(count, 1)
+
+    await OcaProxy(host: fixture.host) { throw Ocp1Error.notConnected }
+    _ = await eventually { await fixture.deviceControllerCount == 0 }
+    count = await fixture.deviceControllerCount
+    XCTAssertEqual(count, 0)
+    try await connection.disconnect()
   }
 }
 #endif

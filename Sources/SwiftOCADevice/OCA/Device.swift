@@ -123,7 +123,11 @@ public protocol OcaDeviceEventDelegate: AnyObject, Sendable {
 /// Answers the commands sent to a device in place of the device's own objects, as a proxy
 /// for another device does.
 package protocol OcaCommandForwarder: AnyObject, Sendable {
-  func forward(_ command: Ocp1Command, from controller: any OcaController) async -> Ocp1Response
+  /// What it throws is answered as if one of the device's own objects had thrown it.
+  func forward(
+    _ command: Ocp1Command,
+    from controller: any OcaController
+  ) async throws -> Ocp1Response
 
   /// The controller has gone, and what is held for it can be let go.
   func didExpire(controller: any OcaController) async
@@ -360,13 +364,13 @@ public actor OcaDevice {
     _ command: Ocp1Command,
     from controller: any OcaController
   ) async -> Ocp1Response {
-    if let commandForwarder {
-      return await commandForwarder.forward(command, from: controller)
-    }
-
-    let object = objects[command.targetONo]
+    let object = commandForwarder == nil ? objects[command.targetONo] : nil
 
     do {
+      if let commandForwarder {
+        return try await commandForwarder.forward(command, from: controller)
+      }
+
       guard let object else {
         throw Ocp1Error.status(.badONo)
       }
@@ -391,23 +395,25 @@ public actor OcaDevice {
       return .init(responseSize: 0, handle: command.handle, statusCode: .processingFailed)
     } catch Ocp1Error.invalidObject {
       return .init(responseSize: 0, handle: command.handle, statusCode: .badONo)
+    } catch Ocp1Error.responseTimeout {
+      return .init(responseSize: 0, handle: command.handle, statusCode: .timeout)
     } catch Ocp1Error.noDatasetStorageProvider {
       // constructing, storing or applying a dataset on a device that cannot hold one
       return .init(responseSize: 0, handle: command.handle, statusCode: .notImplemented)
     } catch {
-      if let object {
-        logger
-          .warning(
-            "failed to handle command \(command) on \(object) from controller \(controller): \(error)"
-          )
-      } else {
-        logger
-          .warning(
-            "failed to handle command \(command) from controller \(controller): \(error)"
-          )
-      }
+      // not its parameters, which may hold a key
+      let target = object.map { "\($0)" } ?? "object \(command.targetONo)"
+      logger.warning(
+        "failed to handle method \(command.methodID) on \(target) from controller \(controller): \(error)"
+      )
       return .init(responseSize: 0, handle: command.handle, statusCode: .deviceError)
     }
+  }
+
+  /// Resets the device, for a controller that has its key. A forwarder's device is not this one.
+  func reset(key: Data, from controller: any OcaController) async throws {
+    guard commandForwarder == nil else { throw Ocp1Error.status(.notImplemented) }
+    try await deviceManager.reset(key: key, from: controller)
   }
 
   public func notifySubscribers(

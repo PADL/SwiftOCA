@@ -15,6 +15,11 @@ package struct ContinuousClockReference: Sendable {
 }
 
 package extension Duration {
+  /// `interval`, or a longest one: `Duration` traps on more than it can hold.
+  init(clamping interval: OcaTimeInterval) {
+    self = .seconds(Double(min(interval, 1e9)))
+  }
+
   var seconds: Int64 {
     components.seconds
   }

@@ -45,6 +45,7 @@ package actor Ocp1MachPortController: OcaControllerInternal {
   private let receiveHandle: Ocp1MachPortHandle
   /// send right to the client's receive port
   private let clientSendPort: mach_port_t
+  private var isClosed = false
   private let _messages: AsyncThrowingStream<OcaMessageList, Error>
 
   package nonisolated let identifier: String
@@ -97,6 +98,9 @@ package actor Ocp1MachPortController: OcaControllerInternal {
   }
 
   package func close() throws {
+    // the name of a right already given up may be another's by now
+    guard !isClosed else { return }
+    isClosed = true
     try? receiveHandle.sendDisconnect(to: clientSendPort)
     Ocp1MachPortHandle.deallocateSendRight(clientSendPort)
     receiveHandle.destroy()

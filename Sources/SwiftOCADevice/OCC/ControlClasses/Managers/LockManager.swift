@@ -119,8 +119,7 @@ public class OcaLockManager: OcaManager {
 
     do {
       try await withThrowingTimeout(
-        // `Duration` traps on a longer one than it can hold
-        of: .seconds(Double(min(timeout, 1e9))),
+        of: Duration(clamping: timeout),
         clock: .continuous,
         operation: { @OcaDevice in
           try await withTaskCancellationHandler {
