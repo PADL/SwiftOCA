@@ -250,7 +250,8 @@ final class NotificationScopeTests: XCTestCase {
   }
 
   /// The whole way: a client subscribed over a connection is called back for every
-  /// notification of a scope, in order, though they reach it in one PDU.
+  /// notification of a scope, though they reach it in one PDU. Each is for a subscription of
+  /// its own, and there is no order between those.
   func testAClientReceivesEveryNotificationOfAScope() async throws {
     let device = OcaDevice()
     try await device.initializeDefaultObjects()
@@ -284,7 +285,7 @@ final class NotificationScopeTests: XCTestCase {
     while received.withLock({ $0.count }) < emitters.count, ContinuousClock.now < deadline {
       try await Task.sleep(for: .milliseconds(5))
     }
-    XCTAssertEqual(received.withLock { $0 }, emitters)
+    XCTAssertEqual(received.withLock { $0.sorted() }, emitters)
     try await connection.disconnect()
   }
 
