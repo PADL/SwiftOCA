@@ -15,6 +15,7 @@
 //
 
 import AsyncExtensions
+import DequeModule
 @_spi(SwiftOCAPrivate)
 import SwiftOCA
 import Synchronization
@@ -86,6 +87,27 @@ open class OcaRoot: CustomStringConvertible, Codable, Sendable, _OcaObjectKeyPat
     value: T,
     changeType: OcaPropertyChangeType
   ) async throws {
+    if beginSendingChange() {
+      await send(propertyID: propertyID, value: value, changeType: changeType)
+      endSendingChange()
+    } else {
+      await enqueueChangeAndWait { [self] in
+        await send(propertyID: propertyID, value: value, changeType: changeType)
+      }
+    }
+  }
+
+  final func enqueueChange<T: Codable & Sendable>(propertyID: OcaPropertyID, value: T) {
+    enqueueChange { [self] in
+      await send(propertyID: propertyID, value: value, changeType: .currentChanged)
+    }
+  }
+
+  final func send<T: Codable & Sendable>(
+    propertyID: OcaPropertyID,
+    value: T,
+    changeType: OcaPropertyChangeType
+  ) async {
     let event = OcaEvent(emitterONo: objectNumber, eventID: OcaPropertyChangedEventID)
     let parameters = OcaPropertyChangedEventData<T>(
       propertyID: propertyID,
@@ -93,10 +115,56 @@ open class OcaRoot: CustomStringConvertible, Codable, Sendable, _OcaObjectKeyPat
       changeType: changeType
     )
 
-    try await deviceDelegate?.notifySubscribers(
+    try? await deviceDelegate?.notifySubscribers(
       event,
       parameters: parameters
     )
+  }
+
+  private struct PendingChange {
+    let send: @OcaDevice () async -> ()
+  }
+
+  private var pendingChanges = Deque<PendingChange>()
+  private var isSendingChange = false
+
+  final func enqueueChange(_ send: @escaping @OcaDevice () async -> ()) {
+    pendingChanges.append(PendingChange(send: send))
+    if pendingChanges.count == 1, !isSendingChange { startSendingPendingChanges() }
+  }
+
+  final func enqueueChangeAndWait(_ send: @escaping @OcaDevice () async -> ()) async {
+    pendingChanges.append(PendingChange(send: send))
+    guard !isSendingChange else { return }
+    isSendingChange = true
+    await Task {
+      for _ in 0..<pendingChanges.count { await pendingChanges.popFirst()?.send() }
+      endSendingChange()
+    }.value
+  }
+
+  final func beginSendingChange() -> Bool {
+    guard !isSendingChange, pendingChanges.isEmpty else { return false }
+    isSendingChange = true
+    return true
+  }
+
+  final func endSendingChange() {
+    isSendingChange = false
+    if !pendingChanges.isEmpty { startSendingPendingChanges() }
+  }
+
+  final func discardPendingChanges() {
+    pendingChanges = []
+  }
+
+  private func startSendingPendingChanges() {
+    Task {
+      guard !isSendingChange else { return }
+      isSendingChange = true
+      while let change = pendingChanges.popFirst() { await change.send() }
+      isSendingChange = false
+    }
   }
 
   /// Properties that reflect live device state and are never persisted in datasets.

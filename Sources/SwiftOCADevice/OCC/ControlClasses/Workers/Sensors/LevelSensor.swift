@@ -36,10 +36,24 @@ open class OcaLevelSensor: OcaSensor {
     OcaBoundedPropertyValue<OcaDB>(value: _value, in: _range)
   }
 
+  private func _enqueueReading() {
+    enqueueChange { [self, reading = _value] in
+      guard reading == _value else { return }
+      await send(
+        propertyID: OcaPropertyID(defLevel: 4, propertyIndex: 1),
+        value: reading,
+        changeType: .currentChanged
+      )
+    }
+  }
+
   private func _valueDidChange(_ newValue: OcaDB) async throws {
     guard let deviceDelegate else {
       throw Ocp1Error.notConnected
     }
+
+    guard beginSendingChange() else { return _enqueueReading() }
+    defer { endSendingChange() }
 
     let event = OcaEvent(emitterONo: objectNumber, eventID: OcaPropertyChangedEventID)
     let parameters = OcaPropertyChangedEventData<OcaDB>(
@@ -64,9 +78,7 @@ open class OcaLevelSensor: OcaSensor {
       let valueDidChange = newValue.value != _value
       _value = newValue.value
       _range = newValue.range
-      if valueDidChange {
-        Task { try? await _valueDidChange(newValue.value) }
-      }
+      if valueDidChange { _enqueueReading() }
     }
   }
 

@@ -106,10 +106,17 @@ public struct OcaVectorDeviceProperty<
   }
   #endif
 
+  @OcaDevice
   private func setAndNotifySubscribers(object: OcaRoot, _ newValue: OcaVector2D<Value>) async {
     guard newValue != storage.subject.value else { return }
     storage.subject.send(newValue)
-    try? await notifySubscribers(object: object, newValue)
+    await object.enqueueChangeAndWait { await send(newValue, object: object) }
+  }
+
+  @OcaDevice
+  private func send(_ value: OcaVector2D<Value>, object: OcaRoot) async {
+    await object.send(propertyID: xPropertyID, value: value.x, changeType: .currentChanged)
+    await object.send(propertyID: yPropertyID, value: value.y, changeType: .currentChanged)
   }
 
   #if NonEmbeddedBuild
@@ -183,31 +190,7 @@ public struct OcaVectorDeviceProperty<
     )
   }
 
-  private func notifySubscribers(object: OcaRoot, _ newValue: OcaVector2D<Value>) async throws {
-    let event = OcaEvent(emitterONo: object.objectNumber, eventID: OcaPropertyChangedEventID)
-    let xParameters = OcaPropertyChangedEventData<Value>(
-      propertyID: xPropertyID,
-      propertyValue: newValue.x,
-      changeType: .currentChanged
-    )
-
-    try await object.deviceDelegate?.notifySubscribers(
-      event,
-      parameters: xParameters
-    )
-
-    let yParameters = OcaPropertyChangedEventData<Value>(
-      propertyID: yPropertyID,
-      propertyValue: newValue.y,
-      changeType: .currentChanged
-    )
-
-    try await object.deviceDelegate?.notifySubscribers(
-      event,
-      parameters: yParameters
-    )
-  }
-
+  @OcaDevice
   public static subscript<T: OcaRoot>(
     _enclosingInstance object: T,
     wrapped wrappedKeyPath: ReferenceWritableKeyPath<T, OcaVector2D<Value>>,
@@ -217,15 +200,13 @@ public struct OcaVectorDeviceProperty<
       object[keyPath: storageKeyPath].storage.get()
     }
     // NOTE: as for OcaDeviceProperty, the value is stored at once so that a read
-    // straight after the set sees it; only the notification needs the Task.
+    // straight after the set sees it; only the notification is queued.
     set {
       let property = object[keyPath: storageKeyPath]
       guard newValue != property.storage.subject.value else { return }
       property.storage.subject.send(newValue)
 
-      Task {
-        try? await property.notifySubscribers(object: object, newValue)
-      }
+      object.enqueueChange { await property.send(newValue, object: object) }
     }
   }
 }

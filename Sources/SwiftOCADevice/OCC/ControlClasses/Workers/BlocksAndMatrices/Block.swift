@@ -86,17 +86,11 @@ open class OcaBlock<ActionObject: OcaRoot>: OcaWorker, OcaBlockContainer {
     actionObjects: [ActionObject],
     changeType: OcaPropertyChangeType
   ) async throws {
-    let event = OcaEvent(emitterONo: objectNumber, eventID: OcaPropertyChangedEventID)
-    // as GetActionObjects returns them, and the client's actionObjects decodes them
-    let parameters = OcaPropertyChangedEventData<[OcaObjectIdentification]>(
+    try await notifySubscribers(
       propertyID: OcaPropertyID("3.2"),
-      propertyValue: actionObjects.map(\.objectIdentification),
+      // as GetActionObjects returns them, and the client's actionObjects decodes them
+      value: actionObjects.map(\.objectIdentification),
       changeType: changeType
-    )
-
-    try await deviceDelegate?.notifySubscribers(
-      event,
-      parameters: parameters
     )
   }
 
@@ -487,16 +481,10 @@ open class OcaBlock<ActionObject: OcaRoot>: OcaWorker, OcaBlockContainer {
   /// change to the block's datasets; the block's own dataset methods do not.
   public func notifyDatasetObjectsChanged(_ changeType: OcaPropertyChangeType) async {
     guard let datasetObjects = try? await datasetObjects.map(\.objectIdentification) else { return }
-    let event = OcaEvent(emitterONo: objectNumber, eventID: OcaPropertyChangedEventID)
-    let parameters = OcaPropertyChangedEventData<[OcaObjectIdentification]>(
+    try? await notifySubscribers(
       propertyID: OcaPropertyID("3.7"),
-      propertyValue: datasetObjects,
+      value: datasetObjects,
       changeType: changeType
-    )
-
-    try? await deviceDelegate?.notifySubscribers(
-      event,
-      parameters: parameters
     )
   }
 
