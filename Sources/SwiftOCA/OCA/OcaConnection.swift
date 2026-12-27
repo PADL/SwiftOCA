@@ -374,6 +374,10 @@ open class OcaConnection: CustomStringConvertible {
   }
 
   var subscriptions = [OcaEvent: EventSubscriptions]()
+
+  /// Given every notification in the order that they come, whether or not there is a
+  /// subscription here to its event, and exceptions too.
+  package var notificationHandler: (@Sendable (Ocp1Notification2) -> ())?
   nonisolated(unsafe) var logger = Logger(label: "com.padl.SwiftOCA")
   /// Incremented each time a connection is established, including on reconnection.
   public internal(set) var connectionID = 0

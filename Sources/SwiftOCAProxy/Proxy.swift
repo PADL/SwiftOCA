@@ -25,6 +25,7 @@ import SwiftOCADevice
 ///
 /// The controllers connect to the endpoints of a host `OcaDevice`, which keeps the proxy. It
 /// needs its default objects, as any device with endpoints does, but no controller sees them.
+/// Make the proxy before the host has any controllers.
 /// Each controller has a connection of its own to the proxied device, which so keeps its
 /// locks apart from the others' and lets go of them when it leaves.
 ///
@@ -37,8 +38,13 @@ import SwiftOCADevice
 /// lets every controller do: serve only those that may. The security manager is there only for
 /// a controller that uses TLS, over a connection to the device that does too.
 ///
-/// Subscriptions are not supported yet, and are answered with NotImplemented.
-public actor OcaProxy: OcaCommandForwarder {
+/// The proxy keeps each controller's subscriptions, so a controller can make any that a device
+/// allows, by whichever of EV1 and EV2 it likes, whatever the proxied device supports: the proxy
+/// subscribes there to whole events, by EV1 on OCP.1 and by EV2 on OCP.2. A controller gets the
+/// device's notifications in the order that the device sent them, but one may come before the
+/// response to a command that the device had answered first. One whose value the object's class
+/// here does not have is not passed on.
+public actor OcaProxy: OcaCommandForwarder, OcaEventSource {
   /// Makes a connection to the proxied device, without connecting it.
   public typealias ConnectionProvider =
     @OcaConnectionActor @Sendable () async throws -> OcaConnection
@@ -51,6 +57,8 @@ public actor OcaProxy: OcaCommandForwarder {
     let session: Session?
   }
 
+  /// Of no device, as the objects that it is asked about are not the host's.
+  private let subscriptionManager: SwiftOCADevice.OcaSubscriptionManager
   private let maximumControllers: Int
   private let logger: Logger
   private let connectionProvider: ConnectionProvider
@@ -65,16 +73,22 @@ public actor OcaProxy: OcaCommandForwarder {
     maximumControllers: Int = 32,
     logger: Logger = Logger(label: "com.padl.SwiftOCAProxy"),
     connectionProvider: @escaping ConnectionProvider
-  ) async {
+  ) async throws {
+    subscriptionManager = try await OcaSubscriptionManager()
     self.maximumControllers = maximumControllers
     self.logger = logger
     self.connectionProvider = connectionProvider
+    await subscriptionManager.set(eventSource: self)
     await host.set(commandForwarder: self)
   }
 
   deinit {
-    for session in entries.values.compactMap(\.session) {
-      Task { await session.close() }
+    for entry in entries.values {
+      guard let session = entry.session else { continue }
+      Task { [controller = entry.controller] in
+        await session.close()
+        await (controller as? any OcaControllerInternal)?.expire()
+      }
     }
   }
 
@@ -86,13 +100,36 @@ public actor OcaProxy: OcaCommandForwarder {
       await disconnect(controller, because: "it has expired, or there are too many")
       throw Ocp1Error.status(.deviceError)
     }
+    if command.targetONo == OcaSubscriptionManagerONo, command.methodID.defLevel == 3,
+       !Self.deviceWideMethodIDs.contains(command.methodID)
+    {
+      return try await subscriptionManager.handleCommand(command, from: controller)
+    }
     return try await session.forward(command, from: controller)
+  }
+
+  /// The subscription manager's methods that are not about the controller's own subscriptions.
+  private static let deviceWideMethodIDs = [
+    SwiftOCA.OcaSubscriptionManager.Methods.disableNotifications.methodID,
+    SwiftOCA.OcaSubscriptionManager.Methods.reEnableNotifications.methodID,
+  ]
+
+  package func subscribe(
+    _ controller: any OcaController,
+    to events: Set<OcaEvent>
+  ) async -> [OcaEvent: OcaStatus] {
+    await session(for: controller)?.subscribe(to: events) ?? [:]
+  }
+
+  package func unsubscribe(_ controller: any OcaController, from events: Set<OcaEvent>) async {
+    await session(for: controller)?.unsubscribe(from: events)
   }
 
   package func didExpire(controller: any OcaController) async {
     let id = ObjectIdentifier(controller)
     let session = entries[id]?.session
     entries[id] = Entry(controller: controller, session: nil)
+    await subscriptionManager.removeSubscriptions(of: controller)
     await session?.close()
   }
 
@@ -106,7 +143,12 @@ public actor OcaProxy: OcaCommandForwarder {
       return nil
     }
 
-    let session = Session(logger: logger, connectionProvider: connectionProvider)
+    let session = Session(
+      controller: controller,
+      subscriptionManager: subscriptionManager,
+      logger: logger,
+      connectionProvider: connectionProvider
+    )
     entries[id] = Entry(controller: controller, session: session)
     Task { [weak self] in
       let error = await session.waitUntilClosed()
@@ -170,25 +212,6 @@ private final class Pending<Value: Sendable> {
 /// A controller's connection to the device, and what it knows of the device's objects.
 @OcaConnectionActor
 private final class Session {
-  /// The methods that need the device's events to be passed on. EV1's have no place in OCP.2.
-  private static let subscriptionMethodIDs: Set<OcaMethodID> = {
-    typealias Methods = SwiftOCA.OcaSubscriptionManager.Methods
-    return [
-      Methods.addSubscription.methodID,
-      Methods.removeSubscription.methodID,
-      Methods.addPropertyChangeSubscription.methodID,
-      Methods.removePropertyChangeSubscription.methodID,
-      Methods.addSubscription2.methodID,
-      Methods.removeSubscription2.methodID,
-      Methods.addPropertyChangeSubscription2.methodID,
-      Methods.removePropertyChangeSubscription2.methodID,
-      Methods.addSubscription2List.methodID,
-      Methods.removeSubscription2List.methodID,
-      Methods.addPropertyChangeSubscription2List.methodID,
-      Methods.removePropertyChangeSubscription2List.methodID,
-    ]
-  }()
-
   /// The device's refusals of a command that its object's class should have allowed.
   private static let mismatches: Set<OcaStatus> = [
     .badONo, .badMethod, .notImplemented, .badFormat, .parameterError,
@@ -196,20 +219,42 @@ private final class Session {
 
   private static var translators = [ObjectIdentifier: MessageTranslator]()
 
+  private weak let controller: (any OcaController)?
+  private let subscriptionManager: SwiftOCADevice.OcaSubscriptionManager
   private let logger: Logger
   private let connectionProvider: OcaProxy.ConnectionProvider
-  private lazy var connection = Pending { [connectionProvider] in
-    try await Self.connect(connectionProvider)
+  private let notifications: AsyncStream<Ocp1Notification2>.Continuation
+  private lazy var connection = Pending { [connectionProvider, notifications] in
+    try await Self.connect(connectionProvider, notifications)
   }
   private var translators = [OcaONo: Pending<MessageTranslator>]()
+  /// Those that the controller has a subscription to at the device.
+  private var subscribedEvents = Set<OcaEvent>()
+  /// The last change to each event's subscription at the device, until it is done.
+  private var subscriptionChanges = [OcaEvent: Task<OcaStatus, Never>]()
 
-  nonisolated init(logger: Logger, connectionProvider: @escaping OcaProxy.ConnectionProvider) {
+  nonisolated init(
+    controller: any OcaController,
+    subscriptionManager: SwiftOCADevice.OcaSubscriptionManager,
+    logger: Logger,
+    connectionProvider: @escaping OcaProxy.ConnectionProvider
+  ) {
+    self.controller = controller
+    self.subscriptionManager = subscriptionManager
     self.logger = logger
     self.connectionProvider = connectionProvider
+    let (stream, continuation) = AsyncStream.makeStream(of: Ocp1Notification2.self)
+    notifications = continuation
+    // one at a time, to keep their order, and apart from the connection's receiving, as it has
+    // to go on for the class of an object to be known
+    Task { [weak self] in
+      for await notification in stream { await self?.deliver(notification) }
+    }
   }
 
   private static func connect(
-    _ connectionProvider: OcaProxy.ConnectionProvider
+    _ connectionProvider: OcaProxy.ConnectionProvider,
+    _ notifications: AsyncStream<Ocp1Notification2>.Continuation
   ) async throws -> OcaConnection {
     let connection = try await connectionProvider()
     // it is not to reconnect by itself, nor to read the device's tree for each controller
@@ -217,6 +262,7 @@ private final class Session {
       flags: connection.options.flags
         .intersection([.enableTracing, .disableCertificateVerification])
     ))
+    connection.notificationHandler = { notifications.yield($0) }
     do {
       try Task.checkCancellation()
       try await connection.connect()
@@ -240,39 +286,42 @@ private final class Session {
   }
 
   func close() async {
+    notifications.finish()
     connection.cancel()
-    try? await connection.value.disconnect()
+    guard let connection = try? await connection.value else { return }
+    if connection.isDatagram {
+      // the device cannot see it end
+      for event in subscribedEvents {
+        guard (try? await connection.removeDeviceSubscription(to: event)) != nil else { break }
+      }
+    }
+    try? await connection.disconnect()
   }
 
   func forward(
     _ command: Ocp1Command,
     from controller: any OcaController
   ) async throws -> Ocp1Response {
-    if command.targetONo == OcaSubscriptionManagerONo,
-       Self.subscriptionMethodIDs.contains(command.methodID)
-    {
-      throw Ocp1Error.status(.notImplemented)
-    }
-
     let connection = try await connection.value
-    // the device cannot see that the controller has no TLS, nor the controller that the
-    // connection to the device has none
-    if command.targetONo == OcaSecurityManagerONo, command.methodID.defLevel > 1,
-       !controller.flags.contains(.hasTransportLayerSecurity) ||
-       !connection.hasTransportLayerSecurity
-    {
-      throw Ocp1Error.status(.notImplemented)
+    if command.methodID.defLevel > 1 {
+      try requireTransportSecurity(for: command.targetONo, controller, connection)
     }
 
-    let translator = try await translator(for: command, connection)
+    // every object has the root class's methods, whatever its own class
+    let translator = if command.methodID.defLevel == 1 {
+      Self.translator(for: SwiftOCA.OcaRoot.self)
+    } else {
+      try await translator(for: command.targetONo, connection)
+    }
+    // if it does not work out, the object may have been deleted, and its number given to one
+    // of another class
+    var isMismatched = true
+    defer { if isMismatched { translators[command.targetONo] = nil } }
     let response = try await connection.sendCommandRrq(translator.translate(
       command,
       to: connection.controlProtocol.parameterFormat
     ))
-    if Self.mismatches.contains(response.statusCode) {
-      // the object may have been deleted, and its number given to one of another class
-      translators[command.targetONo] = nil
-    }
+    isMismatched = Self.mismatches.contains(response.statusCode)
     do {
       // its handle is the connection's: the controller's own replaces it when it is sent
       return try translator.translate(
@@ -281,7 +330,7 @@ private final class Session {
         to: controller.controlProtocol.parameterFormat
       )
     } catch {
-      translators[command.targetONo] = nil
+      isMismatched = true
       // not the parameters of either, which may hold a key
       logger.warning(
         "cannot translate the response to \(command.methodID) on \(command.targetONo): \(error)"
@@ -290,28 +339,153 @@ private final class Session {
     }
   }
 
-  /// The translator for the class of the command's object, which the device is asked for
-  /// once, or for the nearest ancestor of it that is registered.
+  /// Neither side sees whether the other's connection has TLS, so only the proxy can keep the
+  /// security manager from a controller without it.
+  private func requireTransportSecurity(
+    for objectNumber: OcaONo,
+    _ controller: any OcaController,
+    _ connection: OcaConnection
+  ) throws {
+    guard objectNumber != OcaSecurityManagerONo ||
+      controller.flags.contains(.hasTransportLayerSecurity) && connection.hasTransportLayerSecurity
+    else { throw Ocp1Error.status(.notImplemented) }
+  }
+
+  func subscribe(to events: Set<OcaEvent>) async -> [OcaEvent: OcaStatus] {
+    await changeSubscriptions(to: events) { [self] event in
+      do {
+        guard let controller else { return .deviceError }
+        let connection = try await connection.value
+        try requireTransportSecurity(for: event.emitterONo, controller, connection)
+        // asked for now, so that the first notification need not wait: the object may be a new
+        // one, with the number of one that has been removed
+        translators[event.emitterONo] = nil
+        _ = pendingTranslator(for: event.emitterONo, connection)
+        try await connection.addDeviceSubscription(to: event)
+        subscribedEvents.insert(event)
+        return .ok
+      } catch let Ocp1Error.status(status) {
+        // not every device refuses one that it has already with the same status
+        let isRefusal = status == .invalidRequest || subscribedEvents.contains(event)
+        guard isRefusal, status != .badONo else {
+          subscribedEvents.remove(event)
+          return status
+        }
+        subscribedEvents.insert(event)
+        return .invalidRequest
+      } catch Ocp1Error.responseTimeout {
+        return .timeout
+      } catch {
+        return .deviceError
+      }
+    }
+  }
+
+  func unsubscribe(from events: Set<OcaEvent>) async {
+    _ = await changeSubscriptions(to: events) { [self] event in
+      // it may have another, or have made one since
+      guard let controller,
+            await subscriptionManager.subscriptions(of: controller, to: event).isEmpty
+      else { return .ok }
+      subscribedEvents.remove(event)
+      try? await connection.value.removeDeviceSubscription(to: event)
+      return .ok
+    }
+  }
+
+  /// Does `change` for each event, for no more at once than a device takes commands, and for any
+  /// one event only when the changes to it before have been done.
+  private func changeSubscriptions(
+    to events: Set<OcaEvent>,
+    _ change: @escaping @OcaConnectionActor @Sendable (OcaEvent) async -> OcaStatus
+  ) async -> [OcaEvent: OcaStatus] {
+    var changes = [(event: OcaEvent, task: Task<OcaStatus, Never>)]()
+    for (index, event) in events.enumerated() {
+      let previous = subscriptionChanges[event]
+      let earlier = index < OcaMaximumConcurrentPdus
+        ? nil : changes[index - OcaMaximumConcurrentPdus].task
+      let task = Task { @OcaConnectionActor in
+        _ = await previous?.value
+        _ = await earlier?.value
+        return await change(event)
+      }
+      subscriptionChanges[event] = task
+      changes.append((event, task))
+    }
+    var statuses = [OcaEvent: OcaStatus]()
+    for (event, task) in changes {
+      statuses[event] = await task.value
+      if subscriptionChanges[event] == task { subscriptionChanges[event] = nil }
+    }
+    return statuses
+  }
+
+  /// Passes a notification from the device on to the controller, by its subscriptions.
+  private func deliver(_ notification: Ocp1Notification2) async {
+    let event = notification.event
+    guard let controller else { return }
+    let subscriptions = await subscriptionManager.subscriptions(of: controller, to: event)
+    guard !subscriptions.isEmpty else { return }
+
+    do {
+      if notification.notificationType == .exception {
+        // EV1 has none
+        guard subscriptions.contains(where: { $0.version == .ev2 }) else { return }
+        try await controller.queueOrSendMessages([notification], type: .ocaNtf2)
+        return
+      }
+
+      let eventData = notification.eventData
+      let translator = try await translator(for: event.emitterONo, connection.value)
+      let propertyID = event.eventID == OcaPropertyChangedEventID
+        ? try OcaEventDataCoding.propertyID(from: eventData) : nil
+      if propertyID == OcaPropertyID("3.2"), translator.type is SwiftOCA.OcaBlock.Type {
+        // the block's objects have changed, and the numbers of old ones may be used again
+        translators.removeAll()
+      }
+      try await controller.notify(
+        event,
+        parameters: OcaEventParameters({
+          try translator.translate(eventData, event: event, to: $0)
+        }, propertyID: propertyID),
+        subscriptions: subscriptions
+      )
+    } catch Ocp1Error.notConnected {
+      // the controller or the device is on its way out
+    } catch Ocp1Error.unhandledEvent {
+      // of a class newer than the one here, so there may be many
+      logger.debug("not passing on \(event), which its object's class here does not have")
+    } catch {
+      logger.warning("cannot pass on \(event): \(error)")
+    }
+  }
+
+  /// The translator for the class of an object, which the device is asked for once, or for
+  /// the nearest ancestor of it that is registered.
   private func translator(
-    for command: Ocp1Command,
+    for objectNumber: OcaONo,
     _ connection: OcaConnection
   ) async throws -> MessageTranslator {
-    // every object has the root class's methods, whatever its own class
-    if command.methodID.defLevel == 1 { return Self.translator(for: SwiftOCA.OcaRoot.self) }
+    do {
+      return try await pendingTranslator(for: objectNumber, connection).value
+    } catch {
+      translators[objectNumber] = nil
+      throw error
+    }
+  }
 
-    let objectNumber = command.targetONo
-    let translator = translators[objectNumber] ?? Pending {
+  private func pendingTranslator(
+    for objectNumber: OcaONo,
+    _ connection: OcaConnection
+  ) -> Pending<MessageTranslator> {
+    if let translator = translators[objectNumber] { return translator }
+    let translator = Pending {
       try await Self.translator(for: OcaClassRegistry.shared.type(
         for: connection.getClassIdentification(objectNumber: objectNumber)
       ))
     }
     translators[objectNumber] = translator
-    do {
-      return try await translator.value
-    } catch {
-      translators[objectNumber] = nil
-      throw error
-    }
+    return translator
   }
 
   private static func translator(for type: SwiftOCA.OcaRoot.Type) -> MessageTranslator {

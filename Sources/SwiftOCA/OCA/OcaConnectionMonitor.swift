@@ -319,10 +319,12 @@ extension OcaConnection.Monitor {
       connection.logger.warning("device sent unexpected command \(message); ignoring")
     case let notification as Ocp1Notification1:
       if notification.parameters.parameterCount == 2 {
-        await connection.notifySubscribers(
-          of: notification.parameters.eventData.event,
-          with: .ocp1(notification.parameters.eventData.eventParameters)
-        )
+        let eventData = notification.parameters.eventData
+        try await connection.receive(Ocp1Notification2(
+          event: eventData.event,
+          notificationType: .event,
+          eventData: .ocp1(eventData.eventParameters)
+        ))
       }
     case let response as Ocp1Response:
       try resume(with: response)
@@ -331,8 +333,7 @@ extension OcaConnection.Monitor {
     case is Ocp1KeepAlive2:
       break
     case let notification as Ocp1Notification2:
-      try notification.throwIfException()
-      await connection.notifySubscribers(of: notification.event, with: notification.eventData)
+      try await connection.receive(notification)
     default:
       throw Ocp1Error.unknownPduType
     }

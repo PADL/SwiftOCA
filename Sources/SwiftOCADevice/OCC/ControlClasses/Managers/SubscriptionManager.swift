@@ -21,6 +21,21 @@ import Foundation
 #endif
 import SwiftOCA
 
+/// Where the events that a subscription manager's controllers subscribe to come from, if not
+/// from the objects of a device that the manager belongs to.
+package protocol OcaEventSource: AnyObject, Sendable {
+  /// Subscribes the controller to each of `events`, whatever properties its subscriptions are
+  /// to, and even if it has been before: the source may have removed the object since, and given
+  /// its number to another. The status is `invalidRequest` if it was still subscribed.
+  func subscribe(
+    _ controller: any OcaController,
+    to events: Set<OcaEvent>
+  ) async -> [OcaEvent: OcaStatus]
+
+  /// Unsubscribes the controller from those of `events` that it has no subscription to.
+  func unsubscribe(_ controller: any OcaController, from events: Set<OcaEvent>) async
+}
+
 @OcaDeviceClass
 public class OcaSubscriptionManager: OcaManager {
   override open class var classID: OcaClassID { OcaClassID("1.3.4") }
@@ -43,6 +58,13 @@ public class OcaSubscriptionManager: OcaManager {
 
   @OcaDeviceProperty(propertyID: OcaPropertyID("3.1"))
   public var state: OcaSubscriptionManagerState = .normal
+
+  /// Asked for the events that controllers subscribe to with a command, if there is one.
+  private weak var eventSource: (any OcaEventSource)?
+
+  package func set(eventSource: any OcaEventSource) {
+    self.eventSource = eventSource
+  }
 
   private var objectsChangedWhilstNotificationsDisabled = Set<OcaONo>()
   /// The controllers that have disabled notifications since they were last enabled.
@@ -114,6 +136,14 @@ public class OcaSubscriptionManager: OcaManager {
       return nil
     }
     return entry
+  }
+
+  /// The controller's subscriptions to `event`.
+  package func subscriptions(
+    of controller: any OcaController,
+    to event: OcaEvent
+  ) -> Set<OcaSubscriptionManagerSubscription> {
+    entry(for: controller, to: event.emitterONo)?.subscriptions.filter { $0.event == event } ?? []
   }
 
   /// Whether the controller holds any subscription to the emitter's events.
@@ -208,6 +238,11 @@ public class OcaSubscriptionManager: OcaManager {
     from controller: any OcaController,
     holding count: Int? = nil
   ) async throws {
+    if let eventSource {
+      let status = await addSubscriptions([subscription], from: controller, to: eventSource)[0]
+      guard status == .ok else { throw Ocp1Error.status(status) }
+      return
+    }
     // the one await comes first, so the count, the search and the insert are one turn
     guard let _: OcaRoot = await deviceDelegate?
       .resolve(objectNumber: subscription.event.emitterONo)
@@ -227,11 +262,70 @@ public class OcaSubscriptionManager: OcaManager {
     }
   }
 
+  /// Unsubscribes the controller on its command.
+  private func removeSubscription(
+    _ subscription: OcaSubscriptionManagerSubscription,
+    from controller: any OcaController
+  ) async {
+    await removeSubscriptions([subscription], from: controller)
+  }
+
+  private func removeSubscriptions(
+    _ subscriptions: [OcaSubscriptionManagerSubscription],
+    from controller: any OcaController
+  ) async {
+    subscriptions.forEach { removeSubscription($0, for: controller) }
+    await eventSource?.unsubscribe(controller, from: Set(subscriptions.map(\.event)))
+  }
+
+  /// Statuses for subscriptions to the events of `eventSource`.
+  private func addSubscriptions(
+    _ subscriptions: [OcaSubscriptionManagerSubscription],
+    from controller: any OcaController,
+    to eventSource: any OcaEventSource
+  ) async -> [OcaStatus] {
+    // they are added before the source is asked, so that nothing that it sends is missed
+    var count = subscriptionCount(for: controller)
+    let added = subscriptions.map { subscription -> OcaStatus in
+      guard count < Self.maximumSubscriptionsPerController else { return .outOfMemory }
+      do {
+        try addSubscription(subscription, for: controller)
+        count += 1
+        return .ok
+      } catch let Ocp1Error.status(status) {
+        return status
+      } catch {
+        return .invalidRequest
+      }
+    }
+    let events = zip(subscriptions, added)
+      .filter { $1 == .ok || $1 == .invalidRequest }
+      .map(\.0.event)
+    let statuses = await eventSource.subscribe(controller, to: Set(events))
+
+    return zip(subscriptions, added).map { subscription, added in
+      guard added == .ok || added == .invalidRequest else { return added }
+      switch statuses[subscription.event] ?? .deviceError {
+      case .ok:
+        return .ok
+      case .invalidRequest:
+        // if this one is new, the controller has the event for another
+        return added
+      case let status:
+        if added == .ok || status == .badONo { removeSubscription(subscription, for: controller) }
+        return status
+      }
+    }
+  }
+
   /// Statuses for a list of subscriptions, each added as its own command would be.
   private func addSubscriptions(
     _ subscriptions: [OcaSubscriptionManagerSubscription],
     from controller: any OcaController
   ) async -> [OcaStatus] {
+    if let eventSource {
+      return await addSubscriptions(subscriptions, from: controller, to: eventSource)
+    }
     var statuses = [OcaStatus]()
     statuses.reserveCapacity(subscriptions.count)
     var count = subscriptionCount(for: controller)
@@ -282,7 +376,7 @@ public class OcaSubscriptionManager: OcaManager {
       notificationDeliveryMode: .normal,
       destinationInformation: OcaNetworkAddress()
     )
-    removeSubscription(.subscription(subscription), for: controller)
+    await removeSubscription(.subscription(subscription), from: controller)
   }
 
   @OcaDeviceMethod(
@@ -327,7 +421,7 @@ public class OcaSubscriptionManager: OcaManager {
       notificationDeliveryMode: .normal,
       destinationInformation: OcaNetworkAddress()
     )
-    removeSubscription(.propertyChangeSubscription(subscription), for: controller)
+    await removeSubscription(.propertyChangeSubscription(subscription), from: controller)
   }
 
   @OcaDeviceMethod(SwiftOCA.OcaSubscriptionManager.Methods.disableNotifications, access: .write)
@@ -368,7 +462,7 @@ public class OcaSubscriptionManager: OcaManager {
       notificationDeliveryMode: notificationDeliveryMode,
       destinationInformation: destinationInformation
     )
-    removeSubscription(.subscription2(subscription), for: controller)
+    await removeSubscription(.subscription2(subscription), from: controller)
   }
 
   @OcaDeviceMethod(
@@ -408,7 +502,7 @@ public class OcaSubscriptionManager: OcaManager {
       notificationDeliveryMode: notificationDeliveryMode,
       destinationInformation: destinationInformation
     )
-    removeSubscription(.propertyChangeSubscription2(subscription), for: controller)
+    await removeSubscription(.propertyChangeSubscription2(subscription), from: controller)
   }
 
   // the model does not name the result
@@ -436,14 +530,14 @@ public class OcaSubscriptionManager: OcaManager {
     destinationInformation: OcaNetworkAddress,
     from controller: any OcaController
   ) async throws {
-    for event in events {
-      let subscription2 = OcaSubscription2(
+    let subscriptions = events.map { event in
+      OcaSubscriptionManagerSubscription.subscription2(OcaSubscription2(
         event: event,
         notificationDeliveryMode: notificationDeliveryMode,
         destinationInformation: destinationInformation
-      )
-      removeSubscription(.subscription2(subscription2), for: controller)
+      ))
     }
+    await removeSubscriptions(subscriptions, from: controller)
   }
 
   // the model does not name the result
@@ -492,15 +586,17 @@ public class OcaSubscriptionManager: OcaManager {
       throw Ocp1Error.status(.invalidRequest)
     }
 
-    for i in 0..<emitters.count {
-      let propertyChangeSubscription2 = OcaPropertyChangeSubscription2(
-        emitter: emitters[i],
-        property: properties[i],
-        notificationDeliveryMode: notificationDeliveryMode,
-        destinationInformation: destinationInformation
+    let subscriptions = zip(emitters, properties).map { emitter, property in
+      OcaSubscriptionManagerSubscription.propertyChangeSubscription2(
+        OcaPropertyChangeSubscription2(
+          emitter: emitter,
+          property: property,
+          notificationDeliveryMode: notificationDeliveryMode,
+          destinationInformation: destinationInformation
+        )
       )
-      removeSubscription(.propertyChangeSubscription2(propertyChangeSubscription2), for: controller)
     }
+    await removeSubscriptions(subscriptions, from: controller)
   }
 
   func enqueueObjectChangedWhilstNotificationsDisabled(_ emitterONo: OcaONo) {
@@ -572,7 +668,7 @@ public enum OcaSubscriptionManagerSubscription: Codable, Equatable, Hashable, Se
     case ev2 = 2
   }
 
-  var version: EventVersion {
+  package var version: EventVersion {
     switch self {
     case .subscription:
       fallthrough
@@ -585,7 +681,7 @@ public enum OcaSubscriptionManagerSubscription: Codable, Equatable, Hashable, Se
     }
   }
 
-  var event: OcaEvent {
+  package var event: OcaEvent {
     switch self {
     case let .subscription(subscription):
       subscription.event

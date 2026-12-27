@@ -27,11 +27,13 @@ import SwiftOCADevice
 package struct MessageTranslator: Sendable {
   private typealias WireType = any (Codable & Sendable).Type
 
+  package let type: SwiftOCA.OcaRoot.Type
   private let methods: [OcaMethodID: OcaAnyMethodDescriptor]
   private let changedEventDataTypes: [OcaPropertyID: WireType]
   private let eventDataTypes: [OcaEventID: WireType]
 
   package init(_ type: SwiftOCA.OcaRoot.Type) {
+    self.type = type
     // of no device: a property's names and types are known only from an object
     let object = type.init(objectNumber: OcaInvalidONo)
     let properties = type.propertyKeyPaths.compactMap { name, keyPath in

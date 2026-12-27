@@ -88,9 +88,10 @@ public extension OcaConnection {
     subscriptions[event] != nil
   }
 
-  /// OCP.2 supports only EV2 subscriptions; OCP.1 keeps the EV1 form for the
-  /// widest device compatibility.
-  private func _addSubscription(_ event: OcaEvent) async throws {
+  /// Subscribes to `event` on the device, whatever subscriptions there are to it here. OCP.2
+  /// supports only EV2 subscriptions; OCP.1 keeps the EV1 form for the widest device
+  /// compatibility.
+  package func addDeviceSubscription(to event: OcaEvent) async throws {
     switch controlProtocol {
     case .ocp1:
       try await subscriptionManager.addSubscription(
@@ -111,7 +112,7 @@ public extension OcaConnection {
     }
   }
 
-  private func _removeSubscription(_ event: OcaEvent) async throws {
+  package func removeDeviceSubscription(to event: OcaEvent) async throws {
     switch controlProtocol {
     case .ocp1:
       try await subscriptionManager.removeSubscription(event: event, subscriber: subscriber)
@@ -173,7 +174,7 @@ public extension OcaConnection {
       subscriptions[event] = eventSubscriptions
 
       do {
-        try await _addSubscription(event)
+        try await addDeviceSubscription(to: event)
       } catch {
         // roll back, otherwise isSubscribed(event:) reports true with nothing
         // registered on the device and callers never retry
@@ -201,7 +202,7 @@ public extension OcaConnection {
     logger.trace("removeSubscription: removed \(cancellable) from subscription set")
     if eventSubscriptions.subscriptions.isEmpty {
       subscriptions[cancellable.event] = nil
-      try await _removeSubscription(cancellable.event)
+      try await removeDeviceSubscription(to: cancellable.event)
       logger.trace("removeSubscription: removed OCA subscription for \(cancellable.event)")
     }
   }
@@ -210,7 +211,7 @@ public extension OcaConnection {
     await withTaskGroup(of: Void.self, returning: Void.self) { taskGroup in
       for event in subscribedEvents {
         taskGroup.addTask { [self] in
-          try? await _removeSubscription(event)
+          try? await removeDeviceSubscription(to: event)
         }
       }
     }
@@ -223,7 +224,7 @@ public extension OcaConnection {
       for event in events {
         taskGroup.addTask { [self] in
           do {
-            try await _addSubscription(event)
+            try await addDeviceSubscription(to: event)
             logger.trace("\(self): addSubscriptions: refreshed \(event)")
           } catch is CancellationError {
             logger.debug("\(self): addSubscriptions: cancelled refreshing \(event)")
@@ -239,6 +240,13 @@ public extension OcaConnection {
 
   internal func refreshSubscriptions() async {
     await addSubscriptions(events: Array(subscribedEvents))
+  }
+
+  /// Takes a notification from the device; one by EV1 is given as the EV2 one it amounts to.
+  internal func receive(_ notification: Ocp1Notification2) throws {
+    notificationHandler?(notification)
+    try notification.throwIfException()
+    notifySubscribers(of: notification.event, with: notification.eventData)
   }
 
   internal func notifySubscribers(of event: OcaEvent, with eventData: OcaEncodedEventData) {
