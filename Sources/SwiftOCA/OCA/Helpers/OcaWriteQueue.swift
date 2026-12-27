@@ -14,6 +14,8 @@
 // limitations under the License.
 //
 
+import DequeModule
+
 /// Serialises transport writes for one connection, in submission order.
 ///
 /// State is guarded by the owner's isolation, not the queue's own: each connection and
@@ -25,16 +27,15 @@
 /// bookkeeping off the caller's.
 package final class OcaWriteQueue {
   private var isBusy = false
-  private var waiters = [UnsafeContinuation<Void, Never>]()
-  private var head = 0
-  private var backlog = [(bytes: Int, body: @Sendable () async throws -> Void)]()
+  private var waiters = Deque<UnsafeContinuation<Void, Never>>()
+  private var backlog = Deque<(bytes: Int, body: @Sendable () async throws -> Void)>()
   private var drain: Task<(), Never>?
 
   package init() {}
 
   /// Writers waiting on the transport, excluding the one holding it.
   package var pending: Int {
-    waiters.count - head
+    waiters.count
   }
 
   /// What `enqueue` has taken and not yet handed to the transport, in bytes.
@@ -53,20 +54,9 @@ package final class OcaWriteQueue {
   }
 
   private func release() {
-    guard head < waiters.count else {
-      waiters.removeAll(keepingCapacity: true)
-      head = 0
+    guard let next = waiters.popFirst() else {
       isBusy = false
       return
-    }
-    let next = waiters[head]
-    head += 1
-    // Resumed waiters are left in place so a release is not O(n). Reclaim once they are half
-    // the array: amortised O(1), and never more than half of it is dead. A queue that drains
-    // resets `head` above, so this only runs under sustained backlog.
-    if head * 2 >= waiters.count {
-      waiters.removeFirst(head)
-      head = 0
     }
     next.resume()
   }
@@ -117,8 +107,7 @@ package final class OcaWriteQueue {
   private func startDraining(isolation: isolated (any Actor)?) {
     guard drain == nil else { return }
     drain = Task {
-      while !backlog.isEmpty {
-        let next = backlog.removeFirst()
+      while let next = backlog.popFirst() {
         backlogBytes -= next.bytes
         // a failed write is the connection's to report; the ones behind it are tried
         try? await serialised(isolation: isolation, next.body)
