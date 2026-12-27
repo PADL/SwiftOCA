@@ -19,6 +19,12 @@ open class OcaTaskManager: OcaManager, @unchecked Sendable {
   override open class var classID: OcaClassID { OcaClassID("1.3.11") }
   override open class var classVersion: OcaClassVersionNumber { 3 }
 
+  override open class var eventDataTypes: [OcaEventID: any (Codable & Sendable).Type] {
+    super.eventDataTypes.merging([
+      OcaEventID(defLevel: 3, eventIndex: 1): OcaTaskStateChangedEventData.self,
+    ]) { _, new in new }
+  }
+
   @OcaProperty(
     propertyID: OcaPropertyID("3.1"),
     getMethodID: OcaMethodID("3.5")

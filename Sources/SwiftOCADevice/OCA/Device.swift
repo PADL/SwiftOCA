@@ -37,7 +37,7 @@ public struct OcaEventParameters: Sendable {
   /// filter per-property subscriptions without decoding the parameters.
   public let propertyID: OcaPropertyID?
 
-  init(
+  package init(
     _ encode: @escaping @Sendable (OcaParameterFormat) throws -> OcaEncodedEventData,
     propertyID: OcaPropertyID?
   ) {
@@ -234,6 +234,7 @@ public actor OcaDevice {
     // its controllers are no longer the device's to notify
     for controller in await endpoint.controllers {
       await subscriptionManager?.removeSubscriptions(of: controller)
+      await commandForwarder?.didExpire(controller: controller)
     }
   }
 

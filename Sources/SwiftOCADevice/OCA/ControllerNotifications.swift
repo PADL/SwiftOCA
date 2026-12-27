@@ -57,7 +57,10 @@ private struct OcaNotificationMessage: Sendable {
 extension OcaController {
   /// Queues `messages` where the controller can, so that the device does not wait on its
   /// peer; a controller from outside the package, with no queue, is sent them as before.
-  func queueOrSendMessages(_ messages: [Ocp1Message], type messageType: OcaMessageType) async throws {
+  package func queueOrSendMessages(
+    _ messages: [Ocp1Message],
+    type messageType: OcaMessageType
+  ) async throws {
     if let queued = self as? any OcaControllerQueuedSending {
       try await queued.queueMessages(messages, type: messageType)
     } else {
@@ -127,7 +130,7 @@ extension OcaController {
   }
 
   /// Sends the event for each of `subscriptions` it matches, each in a PDU of its own.
-  func notify(
+  package func notify(
     _ event: OcaEvent,
     parameters eventParameters: OcaEventParameters,
     subscriptions: Set<OcaSubscriptionManagerSubscription>

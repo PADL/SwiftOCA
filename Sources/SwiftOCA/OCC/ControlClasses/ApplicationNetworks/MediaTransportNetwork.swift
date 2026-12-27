@@ -24,6 +24,14 @@ open class OcaMediaTransportNetwork: OcaApplicationNetwork, @unchecked Sendable 
     1
   }
 
+  override open class var eventDataTypes: [OcaEventID: any (Codable & Sendable).Type] {
+    super.eventDataTypes.merging([
+      OcaEventID(defLevel: 3, eventIndex: 1): OcaMediaSourceConnectorChangedEventData.self,
+      OcaEventID(defLevel: 3, eventIndex: 2): OcaMediaSinkConnectorChangedEventData.self,
+      OcaEventID(defLevel: 3, eventIndex: 3): OcaMediaConnectorStatusChangedEventData.self,
+    ]) { _, new in new }
+  }
+
   @OcaProperty(
     propertyID: OcaPropertyID("3.1"),
     getMethodID: OcaMethodID("3.1")
