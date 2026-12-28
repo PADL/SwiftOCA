@@ -53,6 +53,15 @@ package struct OcaMessageList: Sendable {
     let (messageType, messages) = try controlProtocol.decodePdu(data)
     self.init(messageType: messageType, messages: messages)
   }
+
+  /// Whether this and the commands before it are to be carried out in turn. Not if all it has may
+  /// last for minutes, or end one that does: a LockWait or a firmware update, or a device reset.
+  var isOrdered: Bool {
+    messages.contains {
+      guard let command = $0 as? Ocp1Command else { return false }
+      return command.targetONo != OcaLockManagerONo && command.targetONo != OcaFirmwareManagerONo
+    }
+  }
 }
 
 // OcaControllerPrivate should eventually be merged into OcaController once we are ready to
@@ -187,16 +196,24 @@ package extension OcaControllerInternal {
     return response
   }
 
+  /// To be called as messages are received, which may be some time before they are handled.
+  func updateLastMessageReceivedTime() {
+    lastMessageReceivedTime = .now
+  }
+
   /// handle a list of messages
   func handle(
     for endpoint: some OcaDeviceEndpointPrivate,
     messageList: OcaMessageList
   ) async throws {
-    // Record transport activity before command execution: one slow command must
-    // not make a controller look stale while later keepalives are being received.
-    // The later of the two, so as not to end a suspension of expiry by the handler loop.
-    lastMessageReceivedTime = max(lastMessageReceivedTime, .now)
+    let responses = try await execute(messageList, for: endpoint)
+    try await respond(to: messageList, with: responses, for: endpoint)
+  }
 
+  private func execute(
+    _ messageList: OcaMessageList,
+    for endpoint: some OcaDeviceEndpointPrivate
+  ) async throws -> [Ocp1Response] {
     for message in messageList.messages {
       endpoint.traceMessage(message, controller: self, direction: .rx)
     }
@@ -209,9 +226,15 @@ package extension OcaControllerInternal {
       guard let self, let endpoint else { return nil }
       return try await _handle(for: endpoint, message: message)
     }
+    return responses.compactMap { $0 }
+  }
 
+  private func respond(
+    to messageList: OcaMessageList,
+    with responses: [Ocp1Response],
+    for endpoint: some OcaDeviceEndpointPrivate
+  ) async throws {
     if messageList.responseRequired {
-      let responses = responses.compactMap { $0 }
       for response in responses {
         endpoint.traceMessage(response, controller: self, direction: .tx)
       }
@@ -219,7 +242,8 @@ package extension OcaControllerInternal {
     }
   }
 
-  /// handle messages until an error
+  /// handle messages until an error. Commands are carried out one PDU at a time, in the order
+  /// that they came, but reading goes on meanwhile so that keepalives are not held up.
   func handle<Endpoint: OcaDeviceEndpointPrivate>(for endpoint: Endpoint) async {
     let controller = self as! Endpoint.ControllerType
 
@@ -230,23 +254,39 @@ package extension OcaControllerInternal {
     // ends the group waits for the commands still running rather than cancelling them.
     await withTaskGroup(of: Void.self) { group in
       var activePdus = 0
+      var lastOrderedPdu: Task<[Ocp1Response]?, Never>?
       do {
         for try await messageList in messages {
           if activePdus == OcaMaximumConcurrentPdus {
             // No PDU is read until a handler finishes, so keepalives from the
             // controller wait unread: suspend expiry meanwhile, and restart it from
-            // when reading resumes.
+            // when reading resumes. Those waiting for an earlier command count too.
             // A peer that goes away meanwhile is only noticed once a handler finishes,
             // which is also when the group below would let the controller be removed.
             lastMessageReceivedTime = .now + OcaExpirySuspension
             _ = await group.next()
-            lastMessageReceivedTime = .now
             activePdus -= 1
           }
+          updateLastMessageReceivedTime()
           activePdus += 1
+          let isOrdered = messageList.isOrdered
+          let previous = isOrdered ? lastOrderedPdu : nil
+          let pdu = Task<[Ocp1Response]?, Never> { [weak self, weak endpoint] in
+            // cancellation does not cut this short, so the order is kept then too
+            _ = await previous?.value
+            guard let self, let endpoint else { return nil }
+            return try? await execute(messageList, for: endpoint)
+          }
+          if isOrdered { lastOrderedPdu = pdu }
+          // responses are sent here, so that a peer slow to read them does not hold up its commands
           group.addTask { [weak self, weak endpoint] in
-            guard let self, let endpoint else { return }
-            try? await handle(for: endpoint, messageList: messageList)
+            let responses = await withTaskCancellationHandler {
+              await pdu.value
+            } onCancel: {
+              pdu.cancel()
+            }
+            guard let self, let endpoint, let responses else { return }
+            try? await respond(to: messageList, with: responses, for: endpoint)
           }
         }
       } catch Ocp1Error.notConnected {

@@ -1,5 +1,5 @@
 //
-// Copyright (c) 2023 PADL Software Pty Ltd
+// Copyright (c) 2023-2026 PADL Software Pty Ltd
 //
 // Licensed under the Apache License, Version 2.0 (the License);
 // you may not use this file except in compliance with the License.
@@ -112,6 +112,8 @@ public struct OcaEventParameters: Sendable {
 }
 
 public protocol OcaDeviceEventDelegate: AnyObject, Sendable {
+  /// Called as the command that made the change is carried out. Do not await another command from
+  /// the same controller here, such as over the same `OcaLocalConnection`: it waits for this one.
   func onEvent(
     _ event: OcaEvent,
     parameters: OcaEventParameters

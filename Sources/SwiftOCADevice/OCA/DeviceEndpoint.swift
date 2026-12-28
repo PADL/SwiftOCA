@@ -100,6 +100,7 @@ extension OcaDeviceEndpointPrivate {
       logger.info("ignoring bad datagram: \(error)", controller: controller)
       return
     }
+    await controller.updateLastMessageReceivedTime()
     try await controller.handle(for: self, messageList: messageList)
   }
 
