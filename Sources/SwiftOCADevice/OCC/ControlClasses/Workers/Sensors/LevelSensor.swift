@@ -39,26 +39,16 @@ open class OcaLevelSensor: OcaSensor {
   private func _enqueueReading() {
     enqueueChange { [self, reading = _value] in
       guard reading == _value else { return }
-      await send(
-        propertyID: OcaPropertyID(defLevel: 4, propertyIndex: 1),
-        value: reading,
-        changeType: .currentChanged
-      )
+      try? await _send(reading)
     }
   }
 
-  private func _valueDidChange(_ newValue: OcaDB) async throws {
-    guard let deviceDelegate else {
-      throw Ocp1Error.notConnected
-    }
-
-    guard beginSendingChange() else { return _enqueueReading() }
-    defer { endSendingChange() }
-
+  /// Every reading is sent from here: `send(propertyID:value:changeType:)` would use `Codable`.
+  private func _send(_ reading: OcaDB) async throws {
     let event = OcaEvent(emitterONo: objectNumber, eventID: OcaPropertyChangedEventID)
     let parameters = OcaPropertyChangedEventData<OcaDB>(
       propertyID: OcaPropertyID(defLevel: 4, propertyIndex: 1),
-      propertyValue: newValue,
+      propertyValue: reading,
       changeType: .currentChanged
     )
 
@@ -66,7 +56,22 @@ open class OcaLevelSensor: OcaSensor {
       parameters.encode(into: &$0)
     }
 
-    try await deviceDelegate.notifySubscribers(event, parameters: encodedParameters, value: parameters)
+    try await deviceDelegate?.notifySubscribers(
+      event,
+      parameters: encodedParameters,
+      value: parameters
+    )
+  }
+
+  private func _valueDidChange(_ newValue: OcaDB) async throws {
+    guard deviceDelegate != nil else {
+      throw Ocp1Error.notConnected
+    }
+
+    guard beginSendingChange() else { return _enqueueReading() }
+    defer { endSendingChange() }
+
+    try await _send(newValue)
   }
 
   // for API compatibility, but prefer to use update(reading:) to set value
