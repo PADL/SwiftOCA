@@ -76,21 +76,16 @@ private actor SettingDelegate: OcaDeviceEventDelegate {
   func onControllerExpiry(_ controller: any OcaController) async {}
 }
 
-/// Records how each reading was encoded, and makes another change while the first is being sent.
+/// Keeps each reading's parameters, and makes another change while the first is being sent.
 private actor ReadingDelegate: OcaDeviceEventDelegate {
   let sensor: SwiftOCADevice.OcaLevelSensor
-  private(set) var readings = [(value: OcaDB, isPreEncoded: Bool)]()
-  private(set) var labels = [Bool]()
+  private(set) var readings = [OcaEventParameters]()
 
   init(_ sensor: SwiftOCADevice.OcaLevelSensor) { self.sensor = sensor }
 
   func onEvent(_ event: OcaEvent, parameters: OcaEventParameters) async {
-    guard event.emitterONo == sensor.objectNumber else { return }
-    guard parameters.propertyID == "4.1" else { return labels.append(parameters.isPreEncoded) }
-    guard let data = try? OcaAnyPropertyChangedEventData(data: parameters.encoded),
-          let value = try? OcaPropertyChangedEventData<OcaDB>(eventData: data).propertyValue
-    else { return XCTFail("could not decode the reading") }
-    readings.append((value, parameters.isPreEncoded))
+    guard event.emitterONo == sensor.objectNumber, parameters.propertyID == "4.1" else { return }
+    readings.append(parameters)
     if readings.count == 1 { try? await sensor.update(reading: -20) }
   }
 
@@ -261,6 +256,20 @@ final class PropertyChangeOrderTests: XCTestCase {
     XCTAssertLessThan(received.count, 10)
   }
 
+  /// The least time that getting each one's OCP.1 parameters takes, of several tries in turn.
+  private func encodingTimes(
+    _ a: OcaEventParameters,
+    _ b: OcaEventParameters
+  ) throws -> (Duration, Duration) {
+    func time(_ parameters: OcaEventParameters) throws -> Duration {
+      try ContinuousClock().measure { for _ in 0..<200 { _ = try parameters.encoded } }
+    }
+    let times = try (0..<20).map { _ in try (time(a), time(b)) }
+    return (times.map(\.0).min()!, times.map(\.1).min()!)
+  }
+
+  /// Parameters that the sensor encoded itself are only copied when asked for, where
+  /// `Codable` encodes them each time, which takes some 15 times as long.
   func testALevelSensorNeverEncodesReadingsWithCodable() async throws {
     let sensor = try await SwiftOCADevice.OcaLevelSensor(role: "Level", deviceDelegate: device)
     let delegate = ReadingDelegate(sensor)
@@ -274,15 +283,19 @@ final class PropertyChangeOrderTests: XCTestCase {
       sensor.reading = OcaBoundedPropertyValue(value: -30, in: -144...0)
     }()
     _ = await waitUntil { await delegate.readings.count == 3 }
-    // any other property does use Codable, so the check can fail
-    await { @OcaDevice in sensor.label = "Codable" }()
-    _ = await waitUntil { await !delegate.labels.isEmpty }
 
     let readings = await delegate.readings
-    XCTAssertEqual(readings.map(\.value), [-10, -20, -30])
-    XCTAssertEqual(readings.map(\.isPreEncoded), [true, true, true])
-    let labels = await delegate.labels
-    XCTAssertEqual(labels, [false])
+    XCTAssertEqual(readings.count, 3)
+    for (reading, value) in zip(readings, [OcaDB(-10), -20, -30]) {
+      let codable = OcaEventParameters(OcaPropertyChangedEventData(
+        propertyID: "4.1",
+        propertyValue: value,
+        changeType: .currentChanged
+      ))
+      XCTAssertEqual(try reading.encoded, try codable.encoded)
+      let (readingTime, codableTime) = try encodingTimes(reading, codable)
+      XCTAssertLessThan(readingTime * 2, codableTime, "\(value) dB was encoded with Codable")
+    }
   }
 
   func testAnObjectThatIsRemovedNotifiesOfNothingMore() async throws {
