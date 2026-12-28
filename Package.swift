@@ -95,9 +95,7 @@ let PlatformProducts: [Product]
 let PlatformTargets: [Target]
 
 PlatformPackageDependencies += [
-  // HTTPServer.Configuration.configureListeningSocket (swhitty/FlyingFox#277), on main until it
-  // is released: then from that release
-  .package(url: "https://github.com/swhitty/FlyingFox", branch: "main"),
+  .package(url: "https://github.com/swhitty/FlyingFox", from: "0.29.0"),
 ]
 
 PlatformTargetDependencies += [
