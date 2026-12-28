@@ -76,6 +76,27 @@ private actor SettingDelegate: OcaDeviceEventDelegate {
   func onControllerExpiry(_ controller: any OcaController) async {}
 }
 
+/// Records how each reading was encoded, and makes another change while the first is being sent.
+private actor ReadingDelegate: OcaDeviceEventDelegate {
+  let sensor: SwiftOCADevice.OcaLevelSensor
+  private(set) var readings = [(value: OcaDB, isPreEncoded: Bool)]()
+  private(set) var labels = [Bool]()
+
+  init(_ sensor: SwiftOCADevice.OcaLevelSensor) { self.sensor = sensor }
+
+  func onEvent(_ event: OcaEvent, parameters: OcaEventParameters) async {
+    guard event.emitterONo == sensor.objectNumber else { return }
+    guard parameters.propertyID == "4.1" else { return labels.append(parameters.isPreEncoded) }
+    guard let data = try? OcaAnyPropertyChangedEventData(data: parameters.encoded),
+          let value = try? OcaPropertyChangedEventData<OcaDB>(eventData: data).propertyValue
+    else { return XCTFail("could not decode the reading") }
+    readings.append((value, parameters.isPreEncoded))
+    if readings.count == 1 { try? await sensor.update(reading: -20) }
+  }
+
+  func onControllerExpiry(_ controller: any OcaController) async {}
+}
+
 private func setLabel(_ object: SwiftOCADevice.OcaRoot, _ label: String) -> Ocp1Command {
   try! Ocp1Command(
     targetONo: object.objectNumber,
@@ -238,6 +259,30 @@ final class PropertyChangeOrderTests: XCTestCase {
     let received = try await values(OcaDB.self, of: "4.1") { $0.last == latest }
     XCTAssertEqual(received.last, latest)
     XCTAssertLessThan(received.count, 10)
+  }
+
+  func testALevelSensorNeverEncodesReadingsWithCodable() async throws {
+    let sensor = try await SwiftOCADevice.OcaLevelSensor(role: "Level", deviceDelegate: device)
+    let delegate = ReadingDelegate(sensor)
+    await device.setEventDelegate(delegate)
+
+    // sent at once; the delegate then makes another, which is queued behind it
+    try await sensor.update(reading: -10)
+    _ = await waitUntil { await delegate.readings.count == 2 }
+    // the setter always queues
+    await { @OcaDevice in
+      sensor.reading = OcaBoundedPropertyValue(value: -30, in: -144...0)
+    }()
+    _ = await waitUntil { await delegate.readings.count == 3 }
+    // any other property does use Codable, so the check can fail
+    await { @OcaDevice in sensor.label = "Codable" }()
+    _ = await waitUntil { await !delegate.labels.isEmpty }
+
+    let readings = await delegate.readings
+    XCTAssertEqual(readings.map(\.value), [-10, -20, -30])
+    XCTAssertEqual(readings.map(\.isPreEncoded), [true, true, true])
+    let labels = await delegate.labels
+    XCTAssertEqual(labels, [false])
   }
 
   func testAnObjectThatIsRemovedNotifiesOfNothingMore() async throws {

@@ -37,12 +37,17 @@ public struct OcaEventParameters: Sendable {
   /// filter per-property subscriptions without decoding the parameters.
   public let propertyID: OcaPropertyID?
 
+  /// Whether the sender encoded the OCP.1 parameters itself, rather than leave it to `Codable`.
+  let isPreEncoded: Bool
+
   init(
     _ encode: @escaping @Sendable (OcaParameterFormat) throws -> OcaEncodedEventData,
-    propertyID: OcaPropertyID?
+    propertyID: OcaPropertyID?,
+    isPreEncoded: Bool = false
   ) {
     _encode = encode
     self.propertyID = propertyID
+    self.isPreEncoded = isPreEncoded
   }
 
   init(_ value: OcaPropertyChangedEventData<some Codable & Sendable>) {
@@ -69,7 +74,7 @@ public struct OcaEventParameters: Sendable {
         throw Ocp1Error.unsupportedControlProtocol
       }
       return try OcaEncodedEventData(encoded, format: format)
-    }, propertyID: propertyID)
+    }, propertyID: propertyID, isPreEncoded: true)
   }
 
   /// Pre-encoded OCP.1 parameters together with the value they encode, for a sender that
@@ -83,7 +88,7 @@ public struct OcaEventParameters: Sendable {
       case .ocp2:
         return try OcaEventDataCoding.encodeEventData(value, format: format)
       }
-    }, propertyID: value.propertyID)
+    }, propertyID: value.propertyID, isPreEncoded: true)
   }
 
   /// OCP.1 encoding of the parameters
