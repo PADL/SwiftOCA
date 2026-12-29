@@ -106,6 +106,11 @@ extension OcaDevicePropertyRepresentable {
   }
 }
 
+/// An array of objects, told from its type: an empty array of anything casts to `[OcaRoot]`.
+private protocol OcaObjectArray {}
+
+extension Array: OcaObjectArray where Element: OcaRoot {}
+
 extension AsyncCurrentValueSubject: AsyncCurrentValueSubjectNilRepresentable
   where Element: ExpressibleByNilLiteral
 {
@@ -274,7 +279,7 @@ public struct OcaDeviceProperty<Value: Codable & Equatable & Sendable>:
       } else {
         throw Ocp1Error.status(.badFormat)
       }
-    } else if let values = jsonValue as? [[String: Sendable]] {
+    } else if Value.self is any OcaObjectArray.Type, let values = jsonValue as? [[String: Sendable]] {
       var objects = [OcaRoot]()
       for value in values {
         if let object = try? await device.deserialize(jsonObject: value, flags: .ignoreAllErrors) {

@@ -250,6 +250,42 @@ final class MediaTransportApplicationTests: XCTestCase {
   }
 }
 
+final class NetworkApplicationDatasetTests: XCTestCase {
+  /// A network application's properties are in its block's dataset, but for its state.
+  func testApplicationIsSerializedWithItsBlock() async throws {
+    let device = OcaDevice()
+    try await device.initializeDefaultObjects()
+    let application = try await TestMediaTransportApplication(
+      objectNumber: 0x8000_0001,
+      deviceDelegate: device,
+      addToRootBlock: true
+    )
+    let portID = OcaPortID(direction: .output, index: 1)
+    let clocks = [portID: OcaPortClockMapEntry(clockONo: 0x8000_0002, srcType: .none)]
+    let endpoint = OcaMediaStreamEndpoint(idInternal: 1, direction: .input, userLabel: "Desk", alignmentLevel: -20)
+    await Task { @OcaDevice in
+      application.portClockMap = clocks
+      application.insert(endpoint: endpoint, status: OcaMediaStreamEndpointStatus(state: .running))
+    }.value
+
+    let data = try await JSONSerialization.data(withJSONObject: device.rootBlock.serialize())
+    let json = try JSONSerialization.jsonObject(with: data) as! [String: any Sendable]
+    let members = json["3.2"] as! [[String: any Sendable]]
+    let saved = try XCTUnwrap(members.first { $0["_classID"] as? String == "1.7.1" })
+    XCTAssertNil(saved["3.11"], "a status is not saved")
+
+    await Task { @OcaDevice in
+      application.portClockMap = [:]
+      application.endpoints = []
+    }.value
+    try await device.rootBlock.deserialize(jsonObject: json)
+    let restoredClocks = await application.portClockMap
+    XCTAssertEqual(restoredClocks, clocks)
+    let restoredEndpoints = await application.endpoints
+    XCTAssertEqual(restoredEndpoints, [endpoint])
+  }
+}
+
 final class PropertyChangesTests: XCTestCase {
   /// `propertyChanges` signals every property once for its current value, then the ID of
   /// each property whose value changes.
