@@ -264,7 +264,9 @@ open class Aes67SDPAgent: OcaAgent, @unchecked Sendable {
   @OcaProperty(
     propertyID: OcaPropertyID("3.1"),
     getMethodID: OcaMethodID("3.1"),
-    setMethodID: OcaMethodID("3.2")
+    setMethodID: OcaMethodID("3.2"),
+    ocp2GetName: "SDPString",
+    ocp2SetName: "SDPString"
   )
   public var sdpString: OcaProperty<OcaSDPString>.PropertyValue
 }

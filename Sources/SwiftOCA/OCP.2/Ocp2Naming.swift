@@ -23,7 +23,8 @@ import Synchronization
 /// object is accepted whatever its member is called, so a peer still using the 2023
 /// model's lower-case spellings (`minGain`, `lockable`), which OCA 1.5B makes
 /// UpperCamelCase, is understood. A field the model spells `ID` is sent as `Id`, relying
-/// on the same case-insensitivity rather than special-casing it.
+/// on the same case-insensitivity rather than special-casing it, unless its type's
+/// `CodingKeys` give the model's spelling (as the AES70-21 datatypes do).
 @_spi(SwiftOCAPrivate)
 public enum Ocp2Naming {
   /// The wire name derived from a Swift identifier.
