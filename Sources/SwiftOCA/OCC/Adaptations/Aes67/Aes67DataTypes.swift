@@ -16,6 +16,7 @@
 
 // Datatypes defined by AES70-21, as the OCA Alliance's ExtensionClasses repository
 // (contributions/AES/AES70-21-2024) gives them. OCP.2 member names follow its spellings.
+// Clause numbers are those of the AES70-21 draft of 2026-12-11.
 
 /// Aes67StreamTransmissionCapabilities (OcaBitSet16)
 public struct Aes67StreamTransmissionCapabilities: OptionSet, Codable, Sendable, Hashable {

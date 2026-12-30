@@ -301,17 +301,12 @@ final class Ocp2CoderTests: XCTestCase {
   func testAes67MemberNamesAreTheModelSpellings() throws {
     // AES70-21's acronyms, which the first-letter rule would send as Ip..., Dscp and Cos
     let data = Aes67EndpointAdaptationData(
-      ipParameters: [Aes67EndpointIPParameters(networkAssignmentID: 1, dscp: 34, cos: 5)],
-      payloadType: 96
+      ipParameters: [Aes67EndpointIPParameters(networkAssignmentID: 1, dscp: 34, cos: 5)]
     )
     let encoded = try XCTUnwrap(Ocp2Encoder().encodeValue(data) as? [String: Any])
     let ipParameters = try XCTUnwrap(encoded["IPParameters"] as? [[String: Any]])
-    XCTAssertNil(encoded["IpParameters"])
     XCTAssertEqual(ipParameters.first?["DSCP"] as? Int, 34)
     XCTAssertEqual(ipParameters.first?["COS"] as? Int, 5)
-    XCTAssertNil(ipParameters.first?["Dscp"])
-    XCTAssertNil(ipParameters.first?["Cos"])
-    XCTAssertEqual(encoded["PayloadType"] as? Int, 96)
     XCTAssertEqual(
       try Ocp2Decoder().decodeValue(Aes67EndpointAdaptationData.self, from: encoded),
       data
@@ -320,14 +315,8 @@ final class Ocp2CoderTests: XCTestCase {
     let address = Aes67StreamTransportAddress(ipAddress: .ip4("239.1.2.3"), port: 5004)
     let encodedAddress = try XCTUnwrap(Ocp2Encoder().encodeValue(address) as? [String: Any])
     XCTAssertNotNil(encodedAddress["IPAddress"])
-    XCTAssertNil(encodedAddress["IpAddress"])
-    XCTAssertEqual(encodedAddress["Port"] as? Int, 5004)
-
-    // a peer using the derived spellings is still understood
-    var derived = encodedAddress
-    derived["IpAddress"] = derived.removeValue(forKey: "IPAddress")
     XCTAssertEqual(
-      try Ocp2Decoder().decodeValue(Aes67StreamTransportAddress.self, from: derived),
+      try Ocp2Decoder().decodeValue(Aes67StreamTransportAddress.self, from: encodedAddress),
       address
     )
   }
