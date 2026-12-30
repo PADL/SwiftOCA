@@ -164,7 +164,7 @@ open class Aes67OcaMediaTransportSessionAgent: OcaMediaTransportSessionAgent, @u
     }
   }
 
-  // named as the draft's pseudocode names them (§10.5.2): Rec, ParameterKey, ParameterValue
+  // named as AES70-21 §10.3.2 names them: Rec, ParameterKey, ParameterValue
   @OcaMethod(
     "4.1",
     name: "GetSIPParameterRecord",
@@ -212,7 +212,7 @@ open class Aes67OcaMediaTransportSessionAgent: OcaMediaTransportSessionAgent, @u
 }
 
 /// Controller proxy for AES70-21's Aes67StreamEndpointRegistry (1.2.A.2102), the Stream
-/// Source Registry. Entries are keyed by IDExternal (§10.3.3).
+/// Source Registry. Entries are keyed by IDExternal (§10.5.3).
 @OcaClass
 open class Aes67StreamEndpointRegistry: OcaAgent, @unchecked Sendable {
   override open class var classID: OcaClassID { Aes67Adaptation.streamEndpointRegistryClassID }
@@ -250,7 +250,7 @@ open class Aes67StreamEndpointRegistry: OcaAgent, @unchecked Sendable {
   @OcaMethod("3.5", name: "DeleteRegistryEntry", parameterNames: ["IDExternal"])
   public func deleteRegistryEntry(idExternal: OcaBlob) async throws
 
-  /// Optional in AES70-21 §10.3.4: the device builds entries from the SDP.
+  /// Optional in AES70-21 §10.5.4: the device builds entries from the SDP.
   @OcaMethod("3.6", name: "AddRegistryEntriesFromSDP", parameterNames: ["SDPString"])
   public func addRegistryEntriesFromSDP(sdpString: OcaSDPString) async throws
 }

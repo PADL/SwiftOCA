@@ -14,8 +14,8 @@
 // limitations under the License.
 //
 
-// Datatypes defined by AES70-21 (draft 2026-11-12): Tables 7, 8, 17 and 19 to 22, and
-// Aes67MediaIDType (§10.2.5).
+// Datatypes defined by AES70-21, as the OCA Alliance's ExtensionClasses repository
+// (contributions/AES/AES70-21-2024) gives them. OCP.2 member names follow its spellings.
 
 /// Aes67StreamTransmissionCapabilities (OcaBitSet16)
 public struct Aes67StreamTransmissionCapabilities: OptionSet, Codable, Sendable, Hashable {
@@ -32,8 +32,7 @@ public struct Aes67StreamTransmissionCapabilities: OptionSet, Codable, Sendable,
 }
 
 /// What kind of identifier Aes67EndpointAdaptationData.MediaID and ConfigureEndpointFromSDP's
-/// MediaID are (AES70-21 §10.2.5). The draft gives no width; it is an OcaUint8, as AES70-3
-/// marshals its enumerations.
+/// MediaID are (AES70-21 §10.2.5): an enum8, so an OcaUint8 on the wire.
 public enum Aes67MediaIDType: OcaUint8, Codable, Sendable, CaseIterable {
   /// No identifier: the SDP has one media description, whatever its identity.
   case none = 0
@@ -62,6 +61,17 @@ public struct Aes67EndpointIPParameters: Codable, Sendable, Equatable {
   public var destinationPort: OcaUint16
   public var dscp: OcaInt8
   public var cos: OcaInt8
+
+  enum CodingKeys: String, CodingKey {
+    case networkAssignmentID
+    case sourceAddress
+    case destinationAddress
+    case timeToLive
+    case sourcePort
+    case destinationPort
+    case dscp = "DSCP"
+    case cos = "COS"
+  }
 
   public init(
     networkAssignmentID: OcaID16,
@@ -102,6 +112,21 @@ public struct Aes67EndpointAdaptationData: Ocp1TypedBlobRepresentable, Sendable,
   /// The media description of `activeSDP` in effect, as `mediaIDType` identifies it.
   /// Set by ConfigureEndpointFromSDP.
   public var mediaID: OcaString
+
+  enum CodingKeys: String, CodingKey {
+    case ipParameters = "IPParameters"
+    case payloadType
+    case rtpTimestampOffset
+    case timeSkewMaxTolerated
+    case remoteEndpointName
+    case remoteControlType
+    case transmissionCapabilities
+    case presentationTimeOffset
+    case mediaInfo
+    case activeSDP
+    case mediaIDType
+    case mediaID
+  }
 
   public init(
     ipParameters: [Aes67EndpointIPParameters] = [],
@@ -178,13 +203,18 @@ public struct Aes67StreamTransportAddress: Codable, Sendable, Equatable {
   public var ipAddress: IPAddress
   public var port: OcaUint16
 
+  enum CodingKeys: String, CodingKey {
+    case ipAddress = "IPAddress"
+    case port
+  }
+
   public init(ipAddress: IPAddress, port: OcaUint16) {
     self.ipAddress = ipAddress
     self.port = port
   }
 }
 
-/// Element of Aes67StreamEndpointRegistry.Registry (AES70-21 §10.3.1).
+/// Element of Aes67StreamEndpointRegistry.Registry (AES70-21 §10.5.1).
 public struct Aes67StreamEndpointDescriptor: Codable, Sendable, Equatable {
   public var idExternal: OcaBlob
   public var addresses: [Aes67StreamTransportAddress]
@@ -193,8 +223,8 @@ public struct Aes67StreamEndpointDescriptor: Codable, Sendable, Equatable {
   public var streamMode: OcaMediaStreamMode
   public var securityType: OcaSecurityType
   public var streamCastMode: OcaMediaStreamCastMode
-  /// OcaAdaptationData in the draft, an OcaBlob on the wire as OcaTypedBlob is. Its
-  /// IPParameters is unused in a registry entry: `addresses` replaces it.
+  /// OcaEncodedBlob<Aes67EndpointAdaptationData>, an OcaBlob on the wire as OcaTypedBlob
+  /// is. Its IPParameters is ignored in a registry entry: `addresses` replaces it.
   public var adaptationData: OcaTypedBlob<Aes67EndpointAdaptationData>
   /// This endpoint's SDP, or empty. When it has more than one stream, `mediaIDType` and
   /// `mediaID` say which is this endpoint's.
@@ -207,7 +237,7 @@ public struct Aes67StreamEndpointDescriptor: Codable, Sendable, Equatable {
   public var infoSource: OcaBlob
   public var timestamp: OcaTime
 
-  /// OCP.2 member names as Table 19 spells them, where deriving them from the Swift names
+  /// OCP.2 member names as AES70-21 spells them, where deriving them from the Swift names
   /// would not; OCP.1 is positional, so unaffected.
   enum CodingKeys: String, CodingKey {
     case idExternal = "IDExternal"

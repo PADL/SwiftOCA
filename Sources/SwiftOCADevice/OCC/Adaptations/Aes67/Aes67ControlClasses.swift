@@ -179,7 +179,7 @@ open class Aes67StreamEndpointRegistry: OcaAgent {
   }
 
   /// Refuses an entry whose SDP has more than one media description without naming its
-  /// own with MediaIDType and MediaID (AES70-21 Table 19).
+  /// own with MediaIDType and MediaID (AES70-21 §10.5.1).
   private static func validate(entry: Aes67StreamEndpointDescriptor) throws {
     guard entry.mediaIDType != .none || MediaStreamSDP.streams(in: entry.sdpString).count <= 1
     else {
