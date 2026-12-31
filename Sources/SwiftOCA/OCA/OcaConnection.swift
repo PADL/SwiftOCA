@@ -216,7 +216,7 @@ public struct OcaConnectionOptions: Sendable {
     )
   }
 
-  func copy(
+  package func copy(
     flags: OcaConnectionFlags? = nil,
     connectionTimeout: Duration? = nil,
     responseTimeout: Duration? = nil,

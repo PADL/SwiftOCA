@@ -248,6 +248,10 @@ let CommonProducts: [Product] = [
     targets: ["SwiftOCASecureDevice"]
   ),
   .library(
+    name: "SwiftOCAProxy",
+    targets: ["SwiftOCAProxy"]
+  ),
+  .library(
     name: "SwiftOCAXMI",
     targets: ["SwiftOCAXMI"]
   ),
@@ -371,6 +375,7 @@ let CommonTargets: [Target] = [
     dependencies: [
       "SwiftOCA",
       "SwiftOCADevice",
+      .product(name: "Logging", package: "swift-log"),
     ],
     swiftSettings: [
       .enableExperimentalFeature("StrictConcurrency"),
