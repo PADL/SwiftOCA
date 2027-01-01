@@ -1,5 +1,5 @@
 //
-// Copyright (c) 2024 PADL Software Pty Ltd
+// Copyright (c) 2024-2027 PADL Software Pty Ltd
 //
 // Licensed under the Apache License, Version 2.0 (the License);
 // you may not use this file except in compliance with the License.
@@ -49,6 +49,8 @@ public enum OcaNetworkAdvertisingServiceType: String, Sendable, CaseIterable {
   case udp = "_oca._udp."
   case udpSecure = "_ocasec._udp."
   case tcpWebSocket = "_ocaws._tcp."
+  /// OCP.1 over Noise, as AES70 Explorer 2 browses for it; not part of AES70
+  case tcpNoise = "_ocanoise._tcp."
   // OCP.2 (AES70-4 Table 4)
   case tcpJson = "_ocajson._tcp."
   case tcpSecureJson = "_ocajsonsec._tcp."
@@ -69,6 +71,8 @@ public enum OcaNetworkAdvertisingServiceType: String, Sendable, CaseIterable {
       "DTLS"
     case .tcpWebSocket:
       "WS"
+    case .tcpNoise:
+      "Noise"
     case .tcpJson:
       "TCP/JSON"
     case .tcpSecureJson:
@@ -83,7 +87,7 @@ public enum OcaNetworkAdvertisingServiceType: String, Sendable, CaseIterable {
   /// The control protocol the service speaks.
   public var controlProtocol: OcaControlProtocol {
     switch self {
-    case .none, .tcp, .tcpSecure, .udp, .udpSecure, .tcpWebSocket:
+    case .none, .tcp, .tcpSecure, .udp, .udpSecure, .tcpWebSocket, .tcpNoise:
       .ocp1
     case .tcpJson, .tcpSecureJson, .udpJson, .tcpWebSocketJson:
       #if NonEmbeddedBuild

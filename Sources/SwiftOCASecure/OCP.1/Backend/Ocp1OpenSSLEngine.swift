@@ -1,5 +1,5 @@
 //
-// Copyright (c) 2026 PADL Software Pty Ltd
+// Copyright (c) 2026-2027 PADL Software Pty Ltd
 //
 // Licensed under the Apache License, Version 2.0 (the License);
 // you may not use this file except in compliance with the License.
@@ -462,6 +462,7 @@ package let Ocp1OpenSSLPSKCipherList = [
 
 /// TLS 1.2 cert-mode suites — explicit PFS + AEAD list so a permissive
 /// OpenSSL build policy can't silently weaken the channel.
+/// Deprecated by NIST, though still accepted: P-256, X25519 and Ed25519. Prefer P-384.
 package let Ocp1OpenSSLCertCipherList = [
   "ECDHE-ECDSA-AES256-GCM-SHA384",
   "ECDHE-RSA-AES256-GCM-SHA384",

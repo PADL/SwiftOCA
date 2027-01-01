@@ -1,5 +1,5 @@
 //
-// Copyright (c) 2026 PADL Software Pty Ltd
+// Copyright (c) 2026-2027 PADL Software Pty Ltd
 //
 // Licensed under the Apache License, Version 2.0 (the License);
 // you may not use this file except in compliance with the License.
@@ -30,17 +30,6 @@ import SocketAddress
 import SwiftOCA
 import Synchronization
 import struct SystemPackage.Errno
-
-fileprivate extension Errno {
-  var mappedError: Error {
-    switch self {
-    case .connectionRefused, .connectionReset, .brokenPipe:
-      Ocp1Error.notConnected
-    default:
-      self
-    }
-  }
-}
 
 /// OCP.1 DTLS-secured UDP connection. Connected SOCK_DGRAM socket so each
 /// receive returns one peer datagram, which we deposit into the engine's
