@@ -22,7 +22,7 @@ import Foundation
 
 /// The TimeDeliveryParameters of an `OcaTimeSource` that uses PTP. AES70-21 Clause 11.1.4 defines
 /// them as a JSON object whose names are the dataset and parameter names from RFC 8575, or `_OCA`
-/// names for what RFC 8575 does not have.
+/// names for what RFC 8575 does not have. `_PADL` names are for what AES70-21 does not have either.
 ///
 /// A parameter that is `nil` is left out of the record.
 public struct Aes67PtpParameters: Codable, Equatable, Sendable {
@@ -43,6 +43,8 @@ public struct Aes67PtpParameters: Codable, Equatable, Sendable {
   /// Whether the device never becomes the PTP master.
   public var slaveOnly: OcaBoolean?
   public var clockClass: OcaUint8?
+  /// The DSCP of the PTP messages that the device sends, from 0 to 63. AES67 recommends 46.
+  public var dscp: OcaUint8?
 
   enum CodingKeys: String, CodingKey, CaseIterable {
     case ieee1588Version = "_OCA.IEEE1588Version"
@@ -52,6 +54,7 @@ public struct Aes67PtpParameters: Codable, Equatable, Sendable {
     case domainNumber = "defaultDS.domain-number"
     case slaveOnly = "defaultDS.slave-only"
     case clockClass = "defaultDS.clock-quality.clock-class"
+    case dscp = "_PADL.DSCP"
   }
 
   public init(
@@ -61,7 +64,8 @@ public struct Aes67PtpParameters: Codable, Equatable, Sendable {
     grandmasterIdentity: OcaString? = nil,
     domainNumber: OcaUint8? = 0,
     slaveOnly: OcaBoolean? = nil,
-    clockClass: OcaUint8? = nil
+    clockClass: OcaUint8? = nil,
+    dscp: OcaUint8? = nil
   ) {
     self.ieee1588Version = ieee1588Version
     self.profileID = profileID
@@ -70,6 +74,7 @@ public struct Aes67PtpParameters: Codable, Equatable, Sendable {
     self.domainNumber = domainNumber
     self.slaveOnly = slaveOnly
     self.clockClass = clockClass
+    self.dscp = dscp
   }
 
   /// Reads a device's record. Parameters that are not listed above are ignored, because a device
@@ -87,8 +92,8 @@ public struct Aes67PtpParameters: Codable, Equatable, Sendable {
     }
   }
 
-  /// Returns these parameters with the domain number and slave only from a record that a controller
-  /// has sent. A parameter that the record leaves out does not change. The others are read-only and
+  /// Returns these parameters with the domain number, slave only and DSCP from a record that a
+  /// controller has sent. A parameter that the record leaves out does not change. The others are read-only and
   /// ignored, so that a controller can read the record, change it and send it back.
   ///
   /// Throws `parameterError` if the record is not valid, or has a parameter that is not listed
@@ -104,6 +109,7 @@ public struct Aes67PtpParameters: Codable, Equatable, Sendable {
     var parameters = self
     parameters.domainNumber = new.domainNumber ?? domainNumber
     parameters.slaveOnly = new.slaveOnly ?? slaveOnly
+    parameters.dscp = new.dscp ?? dscp
     return parameters
   }
 
