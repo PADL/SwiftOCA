@@ -43,8 +43,9 @@ public struct Aes67PtpParameters: Codable, Equatable, Sendable {
   /// Whether the device never becomes the PTP master.
   public var slaveOnly: OcaBoolean?
   public var clockClass: OcaUint8?
-  /// The DSCP of the PTP messages that the device sends, from 0 to 63. AES67 recommends 46.
-  public var dscp: OcaUint8?
+  /// The DSCP of the PTP event messages that the device sends, from 0 to 63. AES67 recommends 46.
+  /// LinuxPTP has the same name for it.
+  public var dscpEvent: OcaUint8?
 
   enum CodingKeys: String, CodingKey, CaseIterable {
     case ieee1588Version = "_OCA.IEEE1588Version"
@@ -54,7 +55,7 @@ public struct Aes67PtpParameters: Codable, Equatable, Sendable {
     case domainNumber = "defaultDS.domain-number"
     case slaveOnly = "defaultDS.slave-only"
     case clockClass = "defaultDS.clock-quality.clock-class"
-    case dscp = "_PADL.DSCP"
+    case dscpEvent = "_PADL.dscp_event"
   }
 
   public init(
@@ -65,7 +66,7 @@ public struct Aes67PtpParameters: Codable, Equatable, Sendable {
     domainNumber: OcaUint8? = 0,
     slaveOnly: OcaBoolean? = nil,
     clockClass: OcaUint8? = nil,
-    dscp: OcaUint8? = nil
+    dscpEvent: OcaUint8? = nil
   ) {
     self.ieee1588Version = ieee1588Version
     self.profileID = profileID
@@ -74,7 +75,7 @@ public struct Aes67PtpParameters: Codable, Equatable, Sendable {
     self.domainNumber = domainNumber
     self.slaveOnly = slaveOnly
     self.clockClass = clockClass
-    self.dscp = dscp
+    self.dscpEvent = dscpEvent
   }
 
   /// Reads a device's record. Parameters that are not listed above are ignored, because a device
@@ -109,7 +110,7 @@ public struct Aes67PtpParameters: Codable, Equatable, Sendable {
     var parameters = self
     parameters.domainNumber = new.domainNumber ?? domainNumber
     parameters.slaveOnly = new.slaveOnly ?? slaveOnly
-    parameters.dscp = new.dscp ?? dscp
+    parameters.dscpEvent = new.dscpEvent ?? dscpEvent
     return parameters
   }
 
