@@ -1,5 +1,5 @@
 //
-// Copyright (c) 2026 PADL Software Pty Ltd
+// Copyright (c) 2026-2027 PADL Software Pty Ltd
 //
 // Licensed under the Apache License, Version 2.0 (the License);
 // you may not use this file except in compliance with the License.
@@ -668,6 +668,7 @@ extension Ocp1TLSCredential {
   /// false-start / 0-RTT. Control-plane mTLS re-auths every connection,
   /// and OCP.1 has no idempotent commands so replayable early data is
   /// unsafe.
+  /// Deprecated by NIST, though still accepted: P-256, X25519 and Ed25519. Prefer P-384.
   package static func enforceMinimumTLSProtocol(_ sec: sec_protocol_options_t) {
     sec_protocol_options_set_min_tls_protocol_version(sec, .TLSv12)
     sec_protocol_options_set_tls_resumption_enabled(sec, false)

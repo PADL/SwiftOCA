@@ -1,5 +1,5 @@
 //
-// Copyright (c) 2026 PADL Software Pty Ltd
+// Copyright (c) 2026-2027 PADL Software Pty Ltd
 //
 // Licensed under the Apache License, Version 2.0 (the License);
 // you may not use this file except in compliance with the License.
@@ -54,7 +54,7 @@ package actor Ocp1OpenSSLStreamController: OcaControllerInternal, CustomStringCo
   /// Nilled by `close()` so subsequent sends bail with `.notConnected`.
   /// The receive task captures its own reference at init.
   private var _stream: (any Ocp1ByteStream)?
-  private let engine: Ocp1OpenSSLEngine
+  private let engine: any Ocp1SecureStreamEngine
   private let _messages = AsyncThrowingChannel<OcaMessageList, Error>()
   private var receiveMessageTask: Task<(), Never>?
   /// Closes the connection if no message arrives within the endpoint's
@@ -76,13 +76,13 @@ package actor Ocp1OpenSSLStreamController: OcaControllerInternal, CustomStringCo
     endpoint: Ocp1OpenSSLStreamDeviceEndpoint,
     stream: any Ocp1ByteStream,
     peerAddress: AnySocketAddress,
-    engine: Ocp1OpenSSLEngine
+    engine: any Ocp1SecureStreamEngine
   ) async throws {
     self.endpoint = endpoint
     _stream = stream
     self.engine = engine
     flags = [.supportsLocking, .hasTransportLayerSecurity]
-    connectionPrefix = OcaSecureTcpConnectionPrefix
+    connectionPrefix = endpoint.securityProtocol.connectionPrefix
     self.peerAddress = peerAddress
     identifier = (try? peerAddress.presentationAddress) ?? "unknown"
     peerIdentity = await engine.peerIdentity()
@@ -138,7 +138,7 @@ package actor Ocp1OpenSSLStreamController: OcaControllerInternal, CustomStringCo
     if lastMessageReceivedTime > createdAt { return }
     if let endpoint {
       endpoint.logger.warning(
-        "TLS peer \(identifier) did not send a message within first-message deadline; closing"
+        "\(connectionPrefix) peer \(identifier) did not send a message within first-message deadline; closing"
       )
     }
     try? await close()

@@ -50,6 +50,18 @@ public enum Ocp1TLSTrustRoots: Sendable {
 
 Passing `nil` falls back to platform behaviour — `SSL_CTX_set_default_verify_paths` on Linux, `Network.framework`'s default evaluation on Apple. For PSK-only deployments, trust roots are not consulted; the shared secret authenticates the peer. `.publicKeyPins` replaces chain validation with a public key pin; see [Public key pinning](#public-key-pinning).
 
+## Deprecated curves
+
+On 30 December 2026 NIST [deprecated elliptic curves smaller than 384 bits](https://csrc.nist.gov/News/2026/accelerating-cryptographic-algorithm-transition), and disallows them after 31 December 2027 other than to verify signatures and to recover information already protected. It names P-256 and Ed25519; X25519 is not named, but is smaller than 384 bits.
+
+SwiftOCA still accepts all three, in both backends, so that existing peers keep working. Treat them as deprecated:
+
+- Issue new device and client certificates with ECDSA P-384 keys.
+- Neither backend restricts the key exchange group, which is left to the defaults of OpenSSL or Network.framework and may be P-256 or X25519.
+- [Noise](#noise-linux) always uses X25519 and has no P-384 form here.
+
+P-384 is an interim step: NIST deprecates it too after 31 December 2028, in favour of post-quantum algorithms.
+
 ## Peer identity
 
 Once a handshake completes, each `OcaController` exposes a `peerIdentity: OcaPeerIdentity` snapshot. Use this — not `controllerFlags.hasTransportLayerSecurity` — for any per-principal ACL decision:
@@ -263,6 +275,39 @@ The cookie callback fires *inside* `SSL_do_handshake` on the per-peer engine, so
 DTLS-over-UDP has no graceful close. Peers that disconnect ungracefully linger until `idleTimeout` elapses.
 
 The DTLS server binds to `INADDR_ANY` by default — pass an explicit `sockaddr_in` / `sockaddr_in6` to the `address:` initializer to scope it to one address, or `interfaceName:` to serve one network interface on whichever addresses it has (`SO_BINDTODEVICE`; the TLS stream endpoint accepts it too). Initialization fails with `ENODEV` if there is no such interface.
+
+## Noise (Linux)
+
+`Noise_NNpsk0_25519_ChaChaPoly_SHA256` is an alternative to TLS for peers that share a PSK, as used by AES70 Explorer 2. It is not part of AES70, and is available on Linux over TCP only.
+
+```swift
+// controller
+let connection = try await Ocp1NoiseConnection(
+  host: "device.local",
+  port: 65011,
+  credential: .preSharedKey(identity: "00112233445566778899aabbccddeeff", key: key)
+)
+
+// device, with its PSKs in the OcaSecurityManager as for TLS
+let endpoint = try await Ocp1OpenSSLStreamDeviceEndpoint(port: 65011, securityProtocol: .noise)
+```
+
+- Its X25519 key exchange is deprecated: see [Deprecated curves](#deprecated-curves). Prefer TLS where the peer supports it.
+- The PSK must be exactly 32 bytes, and its identity 32 hex digits. A device ignores registered keys of any other form, and a controller refuses them. AES70 Explorer 2 takes the two together as `identity:key`, both in hex.
+- The identity is sent in the clear, so must not be secret.
+- A recorded first message can be replayed. The device then lists a controller under that identity until the first message deadline passes, though it can neither send commands nor read anything. An identity is proven once a command has arrived from it.
+- Noise needs its own port: a Noise endpoint does not accept TLS. It is advertised over Bonjour as `_ocanoise._tcp`, which AES70 does not define. `OcaConnectionBroker` does not browse for it by default, nor for TLS.
+- There is no closing message, so a stream cut short between messages looks like an ordinary close.
+
+Noise leaves the framing to the application. This is the one AES70 Explorer 2 uses, as observed from its alpha:
+
+| Message    | Contents |
+| :---       | :---     |
+| Initiation | length, version (`01`), identity (16 bytes), Noise message (48 bytes) |
+| Response   | length, Noise message (48 bytes) |
+| Transport  | length, ciphertext |
+
+Each length is a big-endian `UInt16` that does not count itself. The prologue is the ASCII text `AES70-Noise` followed by the version and identity, and handshake payloads are empty. OCP.1 PDUs are carried as a byte stream, so a large one may span transport messages.
 
 ## Transport abstraction (Linux server)
 

@@ -1,5 +1,5 @@
 //
-// Copyright (c) 2026 PADL Software Pty Ltd
+// Copyright (c) 2026-2027 PADL Software Pty Ltd
 //
 // Licensed under the Apache License, Version 2.0 (the License);
 // you may not use this file except in compliance with the License.
@@ -38,6 +38,25 @@ import SwiftOCASecure
 import SwiftOCA
 import struct SystemPackage.Errno
 
+/// What secures a stream endpoint's connections.
+public enum Ocp1StreamSecurityProtocol: Sendable {
+  case tls
+  /// `Noise_NNpsk0_25519_ChaChaPoly_SHA256`, with the security manager's 32-byte PSKs
+  /// whose identities are 32 hex digits. Not part of AES70.
+  /// Its X25519 key exchange is on a curve size NIST has deprecated.
+  ///
+  /// A replayed handshake yields a controller with the key's `peerIdentity`, until the first
+  /// message deadline. It can neither send commands nor read anything.
+  case noise
+
+  var connectionPrefix: String {
+    switch self {
+    case .tls: OcaSecureTcpConnectionPrefix
+    case .noise: OcaNoiseTcpConnectionPrefix
+    }
+  }
+}
+
 /// TLS-secured OCP.1 stream device endpoint backed by OpenSSL on Linux.
 /// Sibling of `Ocp1NWSecureTCPDeviceEndpoint`. PSKs come from
 /// `device.securityManager` and the provider is held by reference, so
@@ -48,6 +67,7 @@ public final class Ocp1OpenSSLStreamDeviceEndpoint: OcaIORingDeviceEndpoint,
 {
   package typealias ControllerType = Ocp1OpenSSLStreamController
 
+  nonisolated let securityProtocol: Ocp1StreamSecurityProtocol
   private let serverCredential: Ocp1TLSCredential?
   /// Non-nil enables mTLS.
   private let clientCertificateTrustRoots: Ocp1TLSTrustRoots?
@@ -55,7 +75,7 @@ public final class Ocp1OpenSSLStreamDeviceEndpoint: OcaIORingDeviceEndpoint,
   private let _maxConnections: Int
   private let _handshakeTimeout: Duration
   let firstMessageDeadline: Duration
-  private var _serverPSKProvider: (any OcaPreSharedKeyProvider)?
+  private var _securityManager: SwiftOCADevice.OcaSecurityManager?
   private var _controllers: [Ocp1OpenSSLStreamController] = []
   /// Counted against `maxConnections` along with completed controllers so
   /// slow-loris peers can't exhaust the engine/fd budget mid-handshake.
@@ -67,9 +87,11 @@ public final class Ocp1OpenSSLStreamDeviceEndpoint: OcaIORingDeviceEndpoint,
   /// the kernel-assigned port via the inherited `port` property after init.
   /// `interfaceName` binds an IPv4 or IPv6 socket to that network interface;
   /// initialization fails if there is no such interface.
+  /// `.noise` authenticates by PSK alone, so refuses a credential or trust roots.
   public init(
     address: any SocketAddress,
     interfaceName: String? = nil,
+    securityProtocol: Ocp1StreamSecurityProtocol = .tls,
     credential: Ocp1TLSCredential? = nil,
     clientCertificateTrustRoots: Ocp1TLSTrustRoots? = nil,
     revocation: Ocp1TLSRevocationOptions = .disabled,
@@ -81,10 +103,14 @@ public final class Ocp1OpenSSLStreamDeviceEndpoint: OcaIORingDeviceEndpoint,
     firstMessageDeadline: Duration = .seconds(30),
     ring: IORing = .shared
   ) async throws {
+    if securityProtocol == .noise, credential != nil || clientCertificateTrustRoots != nil {
+      throw Ocp1Error.status(.parameterError)
+    }
     if let credential {
       try credential.validate()
     }
     try Ocp1OpenSSLEngine.validateTrustRoots(clientCertificateTrustRoots)
+    self.securityProtocol = securityProtocol
     serverCredential = credential
     self.clientCertificateTrustRoots = clientCertificateTrustRoots
     _revocation = revocation
@@ -126,6 +152,7 @@ public final class Ocp1OpenSSLStreamDeviceEndpoint: OcaIORingDeviceEndpoint,
   public convenience init(
     port: UInt16,
     interfaceName: String? = nil,
+    securityProtocol: Ocp1StreamSecurityProtocol = .tls,
     credential: Ocp1TLSCredential? = nil,
     clientCertificateTrustRoots: Ocp1TLSTrustRoots? = nil,
     revocation: Ocp1TLSRevocationOptions = .disabled,
@@ -144,6 +171,7 @@ public final class Ocp1OpenSSLStreamDeviceEndpoint: OcaIORingDeviceEndpoint,
     try await self.init(
       address: sin,
       interfaceName: interfaceName,
+      securityProtocol: securityProtocol,
       credential: credential,
       clientCertificateTrustRoots: clientCertificateTrustRoots,
       revocation: revocation,
@@ -163,7 +191,7 @@ public final class Ocp1OpenSSLStreamDeviceEndpoint: OcaIORingDeviceEndpoint,
       logger.info("\(type(of: self)) requires client certificates (mTLS)")
     }
     try await super.run()
-    _serverPSKProvider = await device.securityManager
+    _securityManager = await device.securityManager
 
     guard let socket else {
       throw Ocp1Error.notConnected
@@ -205,23 +233,32 @@ public final class Ocp1OpenSSLStreamDeviceEndpoint: OcaIORingDeviceEndpoint,
   private func runAccepted(client: Socket) async {
     if _controllers.count + _pendingHandshakes >= _maxConnections {
       logger.warning(
-        "TLS connection cap (\(_maxConnections)) reached (in-flight handshakes: \(_pendingHandshakes)); refusing new client"
+        "\(securityProtocol) connection cap (\(_maxConnections)) reached (in-flight handshakes: \(_pendingHandshakes)); refusing new client"
       )
       return
     }
     _pendingHandshakes += 1
     defer { _pendingHandshakes -= 1 }
-    let engine: Ocp1OpenSSLEngine
+    let engine: any Ocp1SecureStreamEngine
     do {
-      engine = try Ocp1OpenSSLEngine(
-        mode: .server,
-        credential: serverCredential,
-        serverPSKProvider: _serverPSKProvider,
-        clientTrustRoots: clientCertificateTrustRoots,
-        revocation: _revocation
-      )
+      switch securityProtocol {
+      case .tls:
+        engine = try Ocp1OpenSSLEngine(
+          mode: .server,
+          credential: serverCredential,
+          serverPSKProvider: _securityManager,
+          clientTrustRoots: clientCertificateTrustRoots,
+          revocation: _revocation
+        )
+      case .noise:
+        guard let _securityManager else { throw Ocp1Error.notConnected }
+        engine = try Ocp1NoiseEngine(role: .responder(
+          identities: _securityManager.preSharedKeyIdentities,
+          provider: _securityManager
+        ))
+      }
     } catch {
-      logger.warning("could not initialize TLS engine: \(error)")
+      logger.warning("could not initialize \(securityProtocol) engine: \(error)")
       return
     }
 
@@ -245,7 +282,7 @@ public final class Ocp1OpenSSLStreamDeviceEndpoint: OcaIORingDeviceEndpoint,
         )
       }
     } catch {
-      logger.warning("TLS handshake failed or timed out: \(error)")
+      logger.warning("\(securityProtocol) handshake failed or timed out: \(error)")
       return
     }
 
@@ -264,7 +301,10 @@ public final class Ocp1OpenSSLStreamDeviceEndpoint: OcaIORingDeviceEndpoint,
 
   #if canImport(dnssd)
   override public nonisolated var serviceType: OcaNetworkAdvertisingServiceType {
-    .tcpSecure
+    switch securityProtocol {
+    case .tls: .tcpSecure
+    case .noise: .tcpNoise
+    }
   }
   #endif
 

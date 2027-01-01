@@ -1,5 +1,5 @@
 //
-// Copyright (c) 2023-2026 PADL Software Pty Ltd
+// Copyright (c) 2023-2027 PADL Software Pty Ltd
 //
 // Licensed under the Apache License, Version 2.0 (the License);
 // you may not use this file except in compliance with the License.
@@ -47,6 +47,7 @@ public enum DeviceApp {
   static let port: UInt16 = 65000
   #if NonEmbeddedBuild
   static let securePort: UInt16 = 65010
+  static let noisePort: UInt16 = 65011
 
   /// PEM paths take precedence over PKCS#12; `nil` falls back to PSK-only.
   static func tlsCredentialFromEnvironment() -> Ocp1TLSCredential? {
@@ -187,6 +188,11 @@ public enum DeviceApp {
           identity: OcaPreSharedKeyIdentityHint,
           key: Data(repeating: 0, count: 32)
         )
+        // AES70 Explorer 2 takes a Noise key as `identity:key`, both in hex
+        try? securityManager.loadPreSharedKey(
+          identity: "00112233445566778899aabbccddeeff",
+          key: Data(repeating: 0, count: 32)
+        )
       }.value
     }
     let secureStreamEndpoint = try await Ocp1TLSStreamDeviceEndpoint(
@@ -194,6 +200,11 @@ public enum DeviceApp {
       credential: secureCredential,
       clientCertificateTrustRoots: Self.clientTrustRootsFromEnvironment()
     )
+    #if os(Linux)
+    // the TLS endpoints would accept a demo PSK too, so there is none beside a certificate
+    let noiseStreamEndpoint = secureCredential != nil ? nil :
+      try await Ocp1OpenSSLStreamDeviceEndpoint(port: noisePort, securityProtocol: .noise)
+    #endif
     let secureDatagramEndpoint = try await Ocp1TLSDatagramDeviceEndpoint(
       port: securePort,
       credential: secureCredential,
@@ -358,6 +369,14 @@ public enum DeviceApp {
         print("Starting OCP.1 TLS stream endpoint \(secureStreamEndpoint)...")
         try await secureStreamEndpoint.run()
       }
+      #if os(Linux)
+      if let noiseStreamEndpoint {
+        taskGroup.addTask {
+          print("Starting OCP.1 Noise stream endpoint \(noiseStreamEndpoint)...")
+          try await noiseStreamEndpoint.run()
+        }
+      }
+      #endif
       taskGroup.addTask {
         print("Starting OCP.1 DTLS datagram endpoint \(secureDatagramEndpoint)...")
         try await secureDatagramEndpoint.run()

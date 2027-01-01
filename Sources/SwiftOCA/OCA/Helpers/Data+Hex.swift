@@ -20,7 +20,7 @@ extension [UInt8] {
     }
   }
 
-  init(hexString: String) throws {
+  package init(hexString: String) throws {
     guard hexString.count % 2 == 0 else { throw Ocp1Error.status(.badFormat) }
 
     var bytes = [UInt8]()
