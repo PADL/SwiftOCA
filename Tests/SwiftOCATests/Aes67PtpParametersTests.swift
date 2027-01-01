@@ -31,6 +31,18 @@ final class Aes67PtpParametersTests: XCTestCase {
     XCTAssertEqual(try Aes67PtpParameters(record: record), parameters)
   }
 
+  func testDSCP() throws {
+    let current = Aes67PtpParameters(dscp: 46)
+    XCTAssertTrue(try current.record.contains(#""_PADL.DSCP":46"#))
+    XCTAssertEqual(try Aes67PtpParameters(record: current.record), current)
+    XCTAssertEqual(
+      try current.applying(#"{"_PADL.DSCP":56}"#),
+      Aes67PtpParameters(dscp: 56)
+    )
+    XCTAssertEqual(try current.applying(#"{"defaultDS.domain-number":0}"#), current)
+    XCTAssertFalse(try Aes67PtpParameters().record.contains("DSCP"))
+  }
+
   func testAControllerReadsADevicesRecord() throws {
     let parameters =
       try Aes67PtpParameters(record: #"{"defaultDS.domain-number":5,"defaultDS.priority1":128}"#)
